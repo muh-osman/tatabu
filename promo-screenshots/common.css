@@ -1,0 +1,117 @@
+@font-face {
+  font-family: Cairo;
+  src: url("fonts/Cairo-variable.ttf") format("truetype");
+  font-weight: 200 1000;
+  font-style: normal;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  width: 1600px;
+  height: 900px;
+  overflow: hidden;
+  background: #050505;
+  color: #fff;
+}
+
+.slide {
+  width: 1600px;
+  height: 900px;
+  position: relative;
+  background: #050505;
+  font-family: Cairo, sans-serif;
+}
+
+h1 {
+  position: absolute;
+  top: 48px;
+  right: 90px;
+  left: 90px;
+  margin: 0;
+  text-align: center;
+  font-size: 50px;
+  font-weight: 800;
+  line-height: 1.5;
+}
+
+.logo {
+  width: 46px;
+  height: 46px;
+  object-fit: contain;
+  display: block;
+}
+
+.node {
+  position: absolute;
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 0 6px rgba(255,255,255,.06);
+  z-index: 2;
+}
+
+.center {
+  position: absolute;
+  width: 132px;
+  height: 132px;
+  border-radius: 32px;
+  background: #fff;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+  box-shadow: 0 0 0 8px rgba(255,255,255,.06);
+}
+
+.center img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.person {
+  background: #fff;
+}
+
+.person svg {
+  width: 48px;
+  height: 48px;
+}
+
+.lines {
+  position: absolute;
+  inset: 0;
+  width: 1600px;
+  height: 900px;
+  z-index: 1;
+}
+
+.label {
+  position: absolute;
+  font-family: Cairo, sans-serif;
+  font-size: 18px;
+  font-weight: 700;
+  color: rgba(255,255,255,.82);
+  white-space: nowrap;
+  z-index: 2;
+}
+
+.metric {
+  font-family: Cairo, sans-serif;
+  font-size: 22px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1;
+}
+
+.metric.success {
+  color: #15803d;
+}

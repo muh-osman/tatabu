@@ -1,0 +1,23 @@
+.DS_Store
+**/.DS_Store
+
+# Secrets and local environment. Example files stay tracked.
+**/.env
+**/.env.backup
+**/.env.production
+!**/.env.example
+
+# Dependencies and build output
+**/node_modules/
+**/vendor/
+**/dist/
+
+# Local archives. tatabu-backend.tar.gz is an old vendor snapshot and must stay private.
+*.tar.gz
+
+# Logs, test caches, and local databases
+**/*.log
+**/.phpunit.result.cache
+**/.phpunit.cache
+**/*.sqlite
+**/*.sqlite-journal

@@ -1,0 +1,35 @@
+<?php
+
+namespace Database\Factories;
+
+use App\Models\Store;
+use Illuminate\Database\Eloquent\Factories\Factory;
+use Illuminate\Support\Str;
+
+/** @extends Factory<Store> */
+class StoreFactory extends Factory
+{
+    protected $model = Store::class;
+
+    public function definition(): array
+    {
+        return [
+            'platform' => 'salla',
+            'salla_store_id' => fake()->unique()->numberBetween(100000, 999999),
+            'name' => fake()->company(),
+            'domain' => 'https://'.fake()->domainName(),
+            'status' => 'active',
+        ];
+    }
+
+    public function zid(): static
+    {
+        return $this->state(fn () => [
+            'platform' => 'zid',
+            'salla_store_id' => null,
+            'external_store_id' => (string) Str::uuid(),
+            'zid_store_id' => fake()->unique()->numberBetween(1000000, 9999999),
+            'domain' => 'https://'.fake()->unique()->lexify('????????').'.zid.store',
+        ]);
+    }
+}

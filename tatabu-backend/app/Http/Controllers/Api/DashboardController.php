@@ -1,0 +1,236 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Concerns\ResolvesDashboardStore;
+use App\Http\Controllers\Controller;
+use App\Models\Order;
+use App\Services\Tracking\JourneyAttribution;
+use App\Services\Tracking\MetricsCalculator;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+
+class DashboardController extends Controller
+{
+    use ResolvesDashboardStore;
+
+    public function __construct(protected MetricsCalculator $metrics) {}
+
+    public function orders(Request $request): JsonResponse
+    {
+        $store = $this->resolveStore($request);
+
+        $validated = $request->validate([
+            'q' => ['nullable', 'string', 'max:100'],
+            'from' => ['nullable', 'date'],
+            'to' => ['nullable', 'date', 'after_or_equal:from'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:50'],
+            'page' => ['nullable', 'integer', 'min:1'],
+        ]);
+
+        $orders = Order::query()
+            ->where('store_id', $store->id)
+            ->with(['visitor.trackingSessions']);
+
+        $term = trim((string) ($validated['q'] ?? ''));
+        if ($term !== '') {
+            $like = $this->likeContains($term);
+            $digits = preg_replace('/\D+/', '', $term) ?? '';
+            $numericQuery = $digits !== '' && preg_match('/^[\d\s+\-()]+$/u', $term) === 1;
+
+            $orders->where(function ($inner) use ($like, $digits, $numericQuery) {
+                $inner->where('customer_name', 'like', $like)
+                    ->orWhere('phone', 'like', $like)
+                    ->orWhere('external_order_id', 'like', $like)
+                    ->orWhere('external_order_code', 'like', $like);
+
+                if ($numericQuery) {
+                    $digitLike = $this->likeContains($digits);
+                    $inner->orWhere('phone', 'like', $digitLike)
+                        ->orWhere('salla_order_id', 'like', $digitLike)
+                        ->orWhere('external_order_id', 'like', $digitLike);
+                }
+            });
+        }
+
+        if (! empty($validated['from'])) {
+            $orders->where('ordered_at', '>=', Carbon::parse($validated['from'])->startOfDay());
+        }
+
+        if (! empty($validated['to'])) {
+            $orders->where('ordered_at', '<=', Carbon::parse($validated['to'])->endOfDay());
+        }
+
+        $page = $orders
+            ->orderByDesc('ordered_at')
+            ->orderByDesc('id')
+            ->paginate($validated['per_page'] ?? 10);
+
+        $page->getCollection()->transform(fn (Order $order) => $this->presentOrder($order));
+
+        return response()->json($page);
+    }
+
+    public function orderJourney(Request $request, int $orderId): JsonResponse
+    {
+        $store = $this->resolveStore($request);
+
+        $order = Order::query()
+            ->where('store_id', $store->id)
+            ->where('id', $orderId)
+            ->with(['visitor.trackingSessions.pageViews', 'visitor.trackingSessions.eventLogs'])
+            ->firstOrFail();
+
+        $sessions = JourneyAttribution::sessionsForOrder($order)
+            ->load(['pageViews', 'eventLogs'])
+            ->values();
+
+        $presented = $this->presentOrder($order, $sessions);
+
+        return response()->json([
+            'order' => $presented,
+            'sessions' => $sessions->map(function ($session, int $index) use ($order) {
+                return [
+                    'id' => $session->id,
+                    'session_id' => $session->session_id,
+                    'session_number' => $index + 1,
+                    'entry_url' => $session->entry_url,
+                    'started_at' => $session->started_at->toIso8601String(),
+                    'ended_at' => $session->ended_at?->toIso8601String(),
+                    'duration_seconds' => $session->durationSeconds(),
+                    'page_views_count' => $session->pageViews->count(),
+                    'is_purchase_session' => $session->id === $order->tracking_session_id,
+                    'page_views' => $session->pageViews
+                        ->sortBy('viewed_at')
+                        ->values()
+                        ->map(fn ($pv) => [
+                            'url' => $pv->url,
+                            'viewed_at' => $pv->viewed_at->toIso8601String(),
+                            'duration_seconds' => $pv->duration_seconds,
+                            'is_thank_you' => $this->isThankYouUrl($pv->url),
+                        ]),
+                    'events' => $session->eventLogs
+                        ->sortBy('occurred_at')
+                        ->values()
+                        ->map(fn ($e) => [
+                            'type' => $e->type,
+                            'meta' => $e->meta,
+                            'occurred_at' => $e->occurred_at->toIso8601String(),
+                        ]),
+                ];
+            }),
+        ]);
+    }
+
+    public function campaigns(Request $request): JsonResponse
+    {
+        $store = $this->resolveStore($request);
+
+        $validated = $request->validate([
+            'entry_url' => ['nullable', 'string'],
+            'q' => ['nullable', 'string'],
+            'exact' => ['nullable', 'boolean'],
+            'from' => ['required', 'date'],
+            'to' => ['required', 'date', 'after_or_equal:from'],
+            'sort_by' => ['nullable', 'in:visits,last_visit_at,orders,conversion_rate'],
+            'sort_dir' => ['nullable', 'in:asc,desc'],
+            'limit' => ['nullable', 'integer', 'min:1', 'max:50'],
+            'offset' => ['nullable', 'integer', 'min:0'],
+        ]);
+
+        $exact = $request->boolean('exact');
+        $filter = $exact
+            ? ($validated['entry_url'] ?? null)
+            : ($validated['q'] ?? $validated['entry_url'] ?? null);
+
+        $result = $this->metrics->campaignMetrics(
+            $store->id,
+            $filter,
+            $validated['from'],
+            $validated['to'],
+            $validated['limit'] ?? 10,
+            $validated['offset'] ?? 0,
+            $validated['sort_by'] ?? 'visits',
+            $validated['sort_dir'] ?? 'desc',
+            $exact
+        );
+
+        return response()->json($result);
+    }
+
+    public function entryLinks(Request $request): JsonResponse
+    {
+        $store = $this->resolveStore($request);
+
+        $validated = $request->validate([
+            'from' => ['required', 'date'],
+            'to' => ['required', 'date', 'after_or_equal:from'],
+            'sort_by' => ['nullable', 'in:visits,last_visit_at,orders,conversion_rate,engaged_rate'],
+            'sort_dir' => ['nullable', 'in:asc,desc'],
+            'limit' => ['nullable', 'integer', 'min:1', 'max:100'],
+            'offset' => ['nullable', 'integer', 'min:0'],
+            'min_visits' => ['nullable', 'integer', 'min:0'],
+        ]);
+
+        $result = $this->metrics->entryLinks(
+            $store->id,
+            $validated['from'],
+            $validated['to'],
+            $validated['sort_by'] ?? 'visits',
+            $validated['sort_dir'] ?? 'desc',
+            $validated['limit'] ?? 20,
+            $validated['offset'] ?? 0,
+            $validated['min_visits'] ?? 0
+        );
+
+        return response()->json($result);
+    }
+
+    public function entryUrlSuggestions(Request $request): JsonResponse
+    {
+        $store = $this->resolveStore($request);
+
+        $urls = \App\Models\TrackingSession::query()
+            ->where('store_id', $store->id)
+            ->select('entry_url')
+            ->distinct()
+            ->orderBy('entry_url')
+            ->limit(100)
+            ->pluck('entry_url');
+
+        return response()->json(['data' => $urls]);
+    }
+
+    protected function presentOrder(Order $order, $sessions = null): array
+    {
+        $sessions ??= $order->visitor?->trackingSessions
+            ?->filter(function ($session) use ($order) {
+                $orderedAt = $order->ordered_at ?? now();
+
+                return $session->started_at <= $orderedAt
+                    || $session->id === $order->tracking_session_id;
+            })
+            ->sortBy('started_at')
+            ->values();
+
+        $summary = JourneyAttribution::summary($order, $sessions);
+        $payload = $order->makeHidden(['visitor'])->toArray();
+        $payload['display_order_id'] = $order->displayOrderId();
+
+        return array_merge($payload, $summary);
+    }
+
+    protected function isThankYouUrl(string $url): bool
+    {
+        return (bool) preg_match('/thank|success|complete|order-complete|thanks/i', $url);
+    }
+
+    protected function likeContains(string $value): string
+    {
+        $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $value);
+
+        return '%'.$escaped.'%';
+    }
+
+}

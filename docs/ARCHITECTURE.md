@@ -1,0 +1,187 @@
+# البنية البرمجية وآلية التتبع
+
+هذه الوثيقة تصف النظام كما هو في الكود. صيغ الأرقام في [METRICS.md](METRICS.md).
+
+## الطبقات
+
+| الطبقة | التقنية | المكان |
+|---|---|---|
+| الموقع واللوحة | React 19 + Vite + Tailwind + React Router | `tatabu-frontend/` على `tatabu.io` |
+| واجهة البرمجة والطوابير | Laravel 13 + Sanctum | `tatabu-backend/` على `dashboard.tatabu.io` |
+| سكربت المتجر | `public/tracker.js` | يُحمَّل من الداشبورد |
+| قاعدة البيانات | MySQL، عزل لكل متجر | جداول `stores` وما يتبعها |
+
+```
+متجر سلة أو زد
+    │  سكربت المتجر
+    ▼
+tracker.js ── POST /api/collect ──► Laravel
+    ▲                                    │
+    │                                    ├─ visitors / sessions / page_views / event_logs
+webhook طلبات ومنتجات                    ├─ orders + ربط الجلسة
+    │                                    └─ تصنيف المصدر عند إنشاء الجلسة
+    └────────────────────────────────────►
+                                         │
+                              Sanctum + X-Store-Id
+                                         ▼
+                                   لوحة React
+```
+
+## الحساب والمتجر
+
+الحساب يُنشأ من تتبع بالبريد وكلمة المرور. تثبيت تطبيق سلة أو زد لا ينشئ حساباً.
+
+- سلة: التثبيت يحفظ المتجر ورمزاً للربط. التاجر يدخل الرمز من `/settings/salla`.
+- زد: ربط مباشر من اللوحة عبر OAuth، أو تثبيت من السوق ثم رمز يصل لبريد التاجر.
+- TikTok Ads: الربط على **حساب المستخدم** (`tiktok_connections.user_id`)، لا على المتجر.
+- الطلبات المحمية تستخدم توكن Sanctum. المتجر النشط يأتي من `store_id` أو الترويسة `X-Store-Id`.
+- المدير (`TATABU_ADMIN_EMAILS`) يرى المتاجر النشطة الحقيقية: سلة بمعرّف أكبر من صفر، أو أي متجر زد.
+
+## الزائر
+
+لا توجد بصمة جهاز.
+
+| العنصر | الآلية |
+|---|---|
+| `visitor_id` | UUID يُنشأ مرة في `localStorage` ويُنسخ إلى كوكي `_tatabu_vid` لنحو 365 يوماً |
+| النطاق | الزوج `(visitor_id, store_id)`. نفس المتصفح في متجر آخر زائر آخر |
+| الإنشاء | `Visitor::firstOrCreate` داخل `SessionResolver` |
+
+نافذة خاصة أو جهاز ثانٍ أو مسح التخزين يعني زائراً جديداً.
+
+## الجلسة
+
+الجلسة فترة نشاط. حد الصمت **30 دقيقة** في المتصفح وفي الخادم (`SessionResolver::SESSION_TIMEOUT_MINUTES`).
+
+- `session_id` رقم UUID يُحفظ في `localStorage` تحت `_tatabu_sid`.
+- `entry_url` هو أول عنوان في الجلسة بعد تطبيع الرابط. هذا هو مفتاح تجميع الحملات والروابط.
+- عند تجاوز 30 دقيقة يُغلق السجل القائم بـ `ended_at = last_activity_at` وتُفتح جلسة جديدة.
+- `session_end` من المتصفح يسجّل توقف النشاط ومدة الصفحة المفتوحة. لا يُنهي الجلسة وحده.
+
+انتقالات المتجر الداخلي (SPA) تُسجَّل كمشاهدات صفحة دون إعادة تحميل كاملة، عبر اعتراض `pushState` و`replaceState` و`popstate` وفحص العنوان كل ثانية.
+
+## ما يُجمع من المتصفح
+
+`POST /api/collect` محدود بـ 120 طلباً في الدقيقة. الأنواع:
+
+| النوع | متى |
+|---|---|
+| `page_view` | تحميل أو انتقال صفحة. قد يحمل `lcp_ms` لأول عرض |
+| `scroll_50` | تمرير 50٪ من الصفحة. مرة واحدة لكل نوع في الصفحة الحالية |
+| `whatsapp_click` | نقرة رابط واتساب |
+| `add_to_cart` | نقرة إضافة للسلة، أو حدث زد `addToCart` |
+| `checkout_reached` | مسار checkout أو cart أو payment، أو حدث زد `startCheckout` |
+| `purchase` | صفحة شكر أو حدث زد `purchase`، مع معرّف الطلب أو رمزه إن وُجد |
+| `product_view` | صفحة منتج زد أو حدث `productView` |
+| `session_end` | إخفاء التبويب أو مغادرته |
+
+أحداث `scroll_50` و`whatsapp_click` و`add_to_cart` و`checkout_reached` لا تتكرر داخل الجلسة نفسها في الخادم. `purchase` يمكن أن يُسجَّل أكثر من مرة لأن الربط يختار جلسة التصفح الأغنى.
+
+LCP يُؤجَّل حتى 8 ثوانٍ أو حتى تصل القيمة، ثم تُرسل مع مشاهدة الصفحة.
+
+## تصنيف الزيارة
+
+يحدث عند **إنشاء الجلسة فقط**، عبر `TrafficClassifier` وقواعد جدول `traffic_rules`.
+
+الإشارات المستخرجة من رابط الدخول ومن المُحيل:
+
+- معرّفات النقر (`gclid`, `ttclid`, …)
+- `utm_source` و`utm_medium`
+- نطاق المُحيل إذا كان خارج المتجر
+
+ترتيب مصدر الزيارة: معرّف النقر، ثم `utm_source`، ثم المُحيل.
+
+ترتيب نوع الزيارة: معرّف النقر، ثم `utm_medium`. الناتج `ad` أو `organic` أو `unspecified`.
+
+القواعد الابتدائية في `TrafficCatalog`: Google وTikTok وSnapchat وMeta وغيرها. المدير يضيف مصادر وقواعد من `/admin/rules` دون نشر كود. الشعارات تُعرض في لوحة الإدارة.
+
+روابط الإدارة تُخفي قيم معرّفات النقر والمعاملات الحساسة (بريد، هاتف، توكن، كلمة مرور) قبل العرض.
+
+الجلسات الأقدم تُصنَّف لاحقاً بالأمر الذي تستدعيه الهجرة `classifyUnclassified`. إعادة التصنيف لا تعمل تلقائياً عند تغيير قاعدة على الجلسات المصنّفة مسبقاً.
+
+## من الزيارة إلى الطلب
+
+```
+Visitor → TrackingSession → PageViews + EventLogs
+                │
+                │  webhook order.created / order.create
+                ▼
+              Order
+                │
+         OrderSessionLinker
+```
+
+`OrderSessionLinker` يربط الطلب بجلسة بهذا الترتيب فقط:
+
+1. حدث `purchase` يطابق معرّف الطلب أو رمزه أو مسار صفحة الإتمام.
+2. إن وُجدت عدة أحداث شراء، تُفضَّل الجلسة التي تصفّحت المتجر على جلسة صفحة الشكر وحدها.
+3. إن لم يوجد حدث شراء: `visitor_id` داخل بيانات الـ webhook، ثم آخر جلسة لذلك الزائر بدأت عند وقت الطلب أو قبله.
+
+إذا فشل الربطان يبقى الطلب محفوظاً وغير منسوب. لا يُستخدم الوصول للدفع كتخمين.
+
+بعد الربط يحسب `JourneyAttribution` جلسات الزائر التي بدأت قبل الطلب، ويحفظ:
+
+- `visitor_id` و`tracking_session_id`
+- `first_entry_url` و`last_entry_url`
+- `sessions_count`
+
+مدة الرحلة هي الفرق بين أول زيارة في هذه الجلسات ووقت الطلب.
+
+## المنصات
+
+### سلة
+
+- OAuth Easy Mode وwebhooks على `POST /api/webhooks/salla` مع التحقق من التوقيع.
+- أحداث التطبيق: التفويض والتثبيت والإزالة.
+- أحداث المتجر: `order.created` و`order.updated`، وتُعالج في الطابور.
+- سكربت المتجر يقرأ معرّف المتجر من SDK سلة ثم يحمّل `tracker.js`.
+- تجديد التوكن عبر `RefreshSallaTokenJob`.
+
+### زد
+
+- `stores.platform = zid` و`external_store_id` لمعرّف زد. أعمدة سلة تبقى كما هي لطلبات سلة (`salla_order_id`).
+- `POST /api/webhooks/zid` بـ Basic Auth.
+- الطلبات والمنتجات تُزامَن، وبنود الطلب في `order_items`.
+- `tracker.js` نفسه مع `data-platform="zid"`.
+- صفحة أداء المنتجات (`ZidProductPerformance`) خاصة بزد.
+
+### TikTok Ads
+
+- OAuth على حساب المستخدم.
+- الإنفاق ونتائج الإعلانات تُسحب للفترة، ثم تُدمج مع صفوف التتبع التي يراها `TikTokUrlMatcher` حركة TikTok (`ttclid` أو `utm_source=tiktok` أو وسيط مدفوع يذكر TikTok).
+- فشل واجهة TikTok لا يُسقط الصفحة؛ يُرجع تحذيراً وصفوف التتبع المتاحة.
+
+## الجداول الأساسية
+
+```
+stores 1──N visitors
+stores 1──N tracking_sessions
+stores 1──N orders
+stores N──N users عبر store_user
+
+visitors 1──N tracking_sessions
+tracking_sessions 1──N page_views
+tracking_sessions 1──N event_logs
+orders N──1 tracking_sessions (اختياري)
+orders N──1 visitors (اختياري)
+
+traffic_sources
+traffic_rules
+products 1── عبر external id ── order_items
+tiktok_connections على users
+```
+
+## ملفات يرجع إليها عند التعديل
+
+| الملف | الدور |
+|---|---|
+| `tatabu-backend/public/tracker.js` | ما يُقاس في المتصفح |
+| `app/Http/Controllers/Api/CollectController.php` | استقبال الجمع |
+| `app/Services/Tracking/SessionResolver.php` | زائر وجلسة ومشاهدات وأحداث |
+| `app/Services/Tracking/TrafficClassifier.php` | مصدر الزيارة ونوعها |
+| `app/Services/Tracking/OrderSessionLinker.php` | ربط الطلب |
+| `app/Services/Tracking/JourneyAttribution.php` | ملخص الرحلة |
+| `app/Services/Tracking/MetricsCalculator.php` | أرقام الروابط والحملات |
+| `app/Services/Zid/ZidProductPerformance.php` | أرقام منتجات زد |
+| `tatabu-frontend/src/App.tsx` | مسارات اللوحة |
+| `tatabu-frontend/src/lib/api.ts` | عميل الواجهة |

@@ -1,0 +1,69 @@
+<?php
+
+use App\Http\Controllers\Api\AdminTrafficController;
+use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\CollectController;
+use App\Http\Controllers\Api\DashboardController;
+use App\Http\Controllers\Api\PasswordResetController;
+use App\Http\Controllers\Api\ProductsController;
+use App\Http\Controllers\Api\SallaIntegrationController;
+use App\Http\Controllers\Api\TikTokCampaignsController;
+use App\Http\Controllers\Api\TikTokIntegrationController;
+use App\Http\Controllers\Api\ZidIntegrationController;
+use App\Http\Controllers\Webhooks\SallaWebhookController;
+use App\Http\Controllers\Webhooks\ZidWebhookController;
+use App\Http\Middleware\EnsureAdmin;
+use Illuminate\Support\Facades\Route;
+
+Route::post('/webhooks/salla', SallaWebhookController::class);
+Route::post('/webhooks/zid', ZidWebhookController::class);
+
+Route::post('/collect', CollectController::class)
+    ->middleware('throttle:120,1');
+
+Route::post('/register', [AuthController::class, 'register'])
+    ->middleware('throttle:5,1');
+Route::post('/login', [AuthController::class, 'login']);
+
+Route::post('/password/forgot', [PasswordResetController::class, 'forgot'])
+    ->middleware('throttle:5,1');
+Route::get('/password/reset/validate', [PasswordResetController::class, 'validateToken']);
+Route::post('/password/reset', [PasswordResetController::class, 'reset']);
+
+Route::middleware('auth:sanctum')->group(function () {
+    Route::post('/logout', [AuthController::class, 'logout']);
+    Route::get('/me', [AuthController::class, 'me']);
+
+    Route::get('/orders', [DashboardController::class, 'orders']);
+    Route::get('/orders/{order}/journey', [DashboardController::class, 'orderJourney']);
+    Route::get('/campaigns', [DashboardController::class, 'campaigns']);
+    Route::get('/entry-links', [DashboardController::class, 'entryLinks']);
+    Route::get('/entry-urls', [DashboardController::class, 'entryUrlSuggestions']);
+    Route::get('/products', [ProductsController::class, 'index']);
+
+    Route::middleware(EnsureAdmin::class)->prefix('admin/traffic')->group(function () {
+        Route::get('/sources', [AdminTrafficController::class, 'sources']);
+        Route::post('/sources', [AdminTrafficController::class, 'storeSource']);
+        Route::get('/rules', [AdminTrafficController::class, 'rules']);
+        Route::post('/rules', [AdminTrafficController::class, 'storeRule']);
+        Route::patch('/rules/{rule}', [AdminTrafficController::class, 'updateRule']);
+        Route::get('/visits', [AdminTrafficController::class, 'visits']);
+    });
+
+    Route::get('/integrations/salla', [SallaIntegrationController::class, 'show']);
+    Route::post('/integrations/salla/claim', [SallaIntegrationController::class, 'claim']);
+    Route::post('/integrations/salla/send-claim-code', [SallaIntegrationController::class, 'sendClaimCode'])
+        ->middleware('throttle:5,1');
+
+    Route::get('/integrations/zid', [ZidIntegrationController::class, 'show']);
+    Route::get('/integrations/zid/connect', [ZidIntegrationController::class, 'connect']);
+    Route::post('/integrations/zid/claim', [ZidIntegrationController::class, 'claim']);
+    Route::post('/integrations/zid/send-claim-code', [ZidIntegrationController::class, 'sendClaimCode'])
+        ->middleware('throttle:5,1');
+
+    Route::get('/integrations/tiktok', [TikTokIntegrationController::class, 'show']);
+    Route::get('/integrations/tiktok/connect', [TikTokIntegrationController::class, 'connect']);
+    Route::patch('/integrations/tiktok', [TikTokIntegrationController::class, 'update']);
+    Route::delete('/integrations/tiktok', [TikTokIntegrationController::class, 'destroy']);
+    Route::get('/tiktok/campaigns', [TikTokCampaignsController::class, 'index']);
+});

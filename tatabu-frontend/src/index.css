@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "IBM Plex Sans Arabic", ui-sans-serif, system-ui, sans-serif;
+  --color-background: oklch(100% 0 0);
+  --color-foreground: oklch(20% 0.02 260);
+  --color-card: oklch(100% 0 0);
+  --color-card-foreground: oklch(20% 0.02 260);
+  --color-primary: oklch(45% 0.15 260);
+  --color-primary-foreground: oklch(98% 0 0);
+  --color-muted: oklch(96% 0.01 260);
+  --color-muted-foreground: oklch(45% 0.02 260);
+  --color-border: oklch(90% 0.01 260);
+  --color-input: oklch(90% 0.01 260);
+  --color-ring: oklch(45% 0.15 260);
+  --radius: 0.5rem;
+}
+
+* {
+  border-color: var(--color-border);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: var(--font-sans);
+  background: var(--color-background);
+  color: var(--color-foreground);
+  font-variant-numeric: lining-nums;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+.home-hero-dots {
+  background-image: radial-gradient(#93c5fd 1.4px, transparent 1.4px);
+  background-size: 16px 16px;
+  border-radius: 999px;
+}

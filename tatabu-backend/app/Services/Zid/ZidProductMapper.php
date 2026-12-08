@@ -1,0 +1,138 @@
+<?php
+
+namespace App\Services\Zid;
+
+use App\Models\Product;
+use App\Models\Store;
+
+class ZidProductMapper
+{
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    public function upsert(Store $store, array $payload, ?string $status = null): ?Product
+    {
+        $externalId = (string) ($payload['id'] ?? '');
+        if ($externalId === '') {
+            return null;
+        }
+
+        $resolvedStatus = $status ?? $this->status($payload);
+
+        return Product::query()->updateOrCreate(
+            [
+                'store_id' => $store->id,
+                'external_product_id' => $externalId,
+            ],
+            [
+                'name' => $this->name($payload['name'] ?? null),
+                'sku' => isset($payload['sku']) ? (string) $payload['sku'] : null,
+                'price' => $this->money($payload['price'] ?? 0),
+                'currency' => $this->currency($payload['currency'] ?? null),
+                'image_url' => $this->image($payload['images'] ?? null),
+                'url' => isset($payload['html_url']) ? (string) $payload['html_url'] : (isset($payload['url']) ? (string) $payload['url'] : null),
+                'status' => $resolvedStatus,
+            ]
+        );
+    }
+
+    public function markDeleted(Store $store, array $payload): void
+    {
+        $externalId = (string) ($payload['id'] ?? '');
+        if ($externalId === '') {
+            return;
+        }
+
+        $product = Product::query()
+            ->where('store_id', $store->id)
+            ->where('external_product_id', $externalId)
+            ->first();
+
+        if ($product) {
+            $product->update(['status' => 'deleted']);
+
+            return;
+        }
+
+        $this->upsert($store, $payload, 'deleted');
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function status(array $payload): string
+    {
+        if (($payload['is_draft'] ?? false) === true) {
+            return 'unpublished';
+        }
+
+        if (array_key_exists('is_published', $payload) && $payload['is_published'] === false) {
+            return 'unpublished';
+        }
+
+        return 'published';
+    }
+
+    protected function name(mixed $value): ?string
+    {
+        if (is_string($value) && $value !== '') {
+            return $value;
+        }
+
+        if (! is_array($value)) {
+            return null;
+        }
+
+        $localized = $value['ar'] ?? $value['en'] ?? null;
+
+        return is_string($localized) && $localized !== '' ? $localized : null;
+    }
+
+    protected function currency(mixed $value): ?string
+    {
+        if (is_string($value) && $value !== '') {
+            return $value;
+        }
+
+        if (is_array($value) && is_string($value['code'] ?? null)) {
+            return $value['code'];
+        }
+
+        return null;
+    }
+
+    protected function image(mixed $images): ?string
+    {
+        if (! is_array($images) || $images === []) {
+            return null;
+        }
+
+        $first = $images[0] ?? null;
+        if (is_string($first) && $first !== '') {
+            return $first;
+        }
+
+        if (! is_array($first)) {
+            return null;
+        }
+
+        $image = is_array($first['image'] ?? null) ? $first['image'] : $first;
+
+        foreach (['full_size', 'medium', 'thumbnail', 'small', 'origin', 'url'] as $key) {
+            if (is_string($image[$key] ?? null) && $image[$key] !== '') {
+                return $image[$key];
+            }
+        }
+
+        return null;
+    }
+
+    protected function money(mixed $value): float
+    {
+        if (is_int($value) || is_float($value) || (is_string($value) && is_numeric($value))) {
+            return round((float) $value, 2);
+        }
+
+        return 0;
+    }
+}

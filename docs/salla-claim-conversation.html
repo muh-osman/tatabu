@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <title>تتبع — ربط متجر سلة: شرح المحادثة</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 18mm 16mm 20mm 16mm;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: "IBM Plex Sans Arabic", "Noto Naskh Arabic", "Geeza Pro", "Arial", sans-serif;
+      color: #0f172a;
+      background: #fff;
+      font-size: 12.5px;
+      line-height: 1.85;
+      margin: 0;
+    }
+    h1 {
+      font-size: 22px;
+      margin: 0 0 6px;
+      color: #0b3b6b;
+    }
+    h2 {
+      font-size: 16px;
+      margin: 28px 0 10px;
+      padding-bottom: 6px;
+      border-bottom: 2px solid #dbeafe;
+      color: #0b3b6b;
+      page-break-after: avoid;
+    }
+    h3 {
+      font-size: 13.5px;
+      margin: 16px 0 6px;
+      color: #1e3a5f;
+      page-break-after: avoid;
+    }
+    p { margin: 0 0 10px; }
+    .meta {
+      color: #64748b;
+      font-size: 11.5px;
+      margin-bottom: 18px;
+    }
+    .q {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin: 0 0 12px;
+      font-weight: 700;
+      color: #1e40af;
+      page-break-inside: avoid;
+    }
+    .note {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin: 10px 0 14px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 8px 0 14px;
+      font-size: 12px;
+      page-break-inside: avoid;
+    }
+    th, td {
+      border: 1px solid #cbd5e1;
+      padding: 7px 10px;
+      text-align: right;
+      vertical-align: top;
+    }
+    th {
+      background: #0b3b6b;
+      color: #fff;
+      font-weight: 700;
+    }
+    tr:nth-child(even) td { background: #f8fafc; }
+    pre, code {
+      font-family: "SF Mono", Menlo, Consolas, monospace;
+      direction: ltr;
+      text-align: left;
+      unicode-bidi: isolate;
+    }
+    pre {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 11px;
+      line-height: 1.55;
+      overflow: hidden;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    ul, ol { margin: 0 0 12px; padding: 0 22px 0 0; }
+    li { margin: 0 0 4px; }
+    .steps {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin: 8px 0 14px;
+      font-family: "SF Mono", Menlo, Consolas, monospace;
+      direction: ltr;
+      text-align: left;
+      white-space: pre-wrap;
+      font-size: 11.5px;
+      line-height: 1.6;
+    }
+    .footer {
+      margin-top: 28px;
+      padding-top: 10px;
+      border-top: 1px solid #e2e8f0;
+      color: #64748b;
+      font-size: 11px;
+    }
+    .ok { color: #166534; font-weight: 700; }
+    .no { color: #b91c1c; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>تتبع (Tatabu) — ربط متجر سلة</h1>
+  <p class="meta">ملخص محادثة تقنية حول تثبيت التطبيق، إيميل التاجر، رمز الربط، ومصادر التحليلات. سبتمبر 2026.</p>
+
+  <h2>1) عند تثبيت التطبيق: كيف يصل إيميل المتجر ويُرسل الرمز؟</h2>
+  <div class="q">سؤال: أريد شرحاً لعملية ربط متجر سلة مع التطبيق (تتبع). عند تثبيت التطبيق كيف يحصل التطبيق على إيميل المتجر ويرسل الرمز؟</div>
+
+  <p>الإيميل <strong>لا يأتي داخل webhook التثبيت</strong>. التطبيق يأخذ <code>access_token</code> من سلة، ثم يطلب بيانات التاجر من API سلة، وبعدها يرسل رمز الربط إلى ذلك الإيميل.</p>
+  <p>التثبيت في سلة <strong>لا ينشئ حساب تتبع</strong>. الحساب يُنشأ من tatabu.io. التثبيت يحفظ المتجر فقط، ثم يُربَط لاحقاً برمز.</p>
+
+  <div class="steps">تسجيل حساب تتبع
+  → تثبيت تطبيق سلة
+  → app.store.authorize → StoreAuthorize
+      → stores (salla_store_id, tokens, merchant_email, claim code)
+  → المستخدم يدخل رمز الربط من /settings/salla
+      → store_user</div>
+
+  <h3>ماذا يحدث عند التثبيت؟</h3>
+  <p>سلة تعمل بوضع Easy Mode. عند الموافقة على الصلاحيات ترسل حدث <code>app.store.authorize</code> إلى:</p>
+  <p><code>POST https://dashboard.tatabu.io/api/webhooks/salla</code></p>
+  <pre>{
+  "event": "app.store.authorize",
+  "merchant": 819005164,
+  "data": {
+    "access_token": "...",
+    "refresh_token": "...",
+    "expires": 1234567890
+  }
+}</pre>
+  <p>هنا <strong>لا يوجد إيميل</strong>. الموجود هو توكنات التفويض فقط. حدث <code>app.installed</code> لا يرسل الرمز؛ يحدّث الحالة إلى <code>active</code> فقط.</p>
+
+  <h3>من أين يأتي إيميل المتجر؟</h3>
+  <p>المعالج <code>StoreAuthorize</code> يستخدم التوكن لطلب هوية التاجر:</p>
+  <ol>
+    <li>يأخذ <code>access_token</code> من الـ webhook.</li>
+    <li>يستدعي <code>GET https://accounts.salla.sa/oauth2/user/info</code>.</li>
+    <li>SDK سلة يقرأ:
+      <ul>
+        <li><code>data.email</code> ← إيميل التاجر في سلة</li>
+        <li><code>data.merchant.id</code> ← معرف المتجر</li>
+        <li><code>data.merchant.name</code> / <code>domain</code> ← الاسم والنطاق</li>
+      </ul>
+    </li>
+  </ol>
+  <p>هذا الإيميل هو إيميل حساب سلة، وليس بالضرورة إيميل حساب تتبع. يُحفظ في جدول <code>stores</code> ولا يُنشأ صف في <code>users</code>.</p>
+  <table>
+    <thead><tr><th>الحقل</th><th>المصدر</th></tr></thead>
+    <tbody>
+      <tr><td><code>salla_store_id</code></td><td><code>data.merchant.id</code></td></tr>
+      <tr><td><code>merchant_email</code></td><td><code>data.email</code> من user/info</td></tr>
+      <tr><td><code>access_token</code> / <code>refresh_token</code></td><td>webhook</td></tr>
+      <tr><td><code>status</code></td><td><code>active</code></td></tr>
+    </tbody>
+  </table>
+
+  <h3>كيف يُرسل الرمز؟</h3>
+  <p>إذا كان المتجر غير مربوط بأي مستخدم، <code>SallaClaimService</code> يفعل التالي:</p>
+  <ol>
+    <li>يولّد رمزاً من 8 أحرف (بدون أحرف ملتبسة مثل O و 0).</li>
+    <li>يحفظ الهاش فقط في <code>claim_code_hash</code>، مع صلاحية 24 ساعة.</li>
+    <li>إن وُجد <code>merchant_email</code>، يرسل الرمز النصي عبر <code>StoreClaimMail</code>.</li>
+  </ol>
+  <p>إذا لم تُرجع سلة إيميلاً: المتجر يُحفظ والرمز يُولَّد، لكن البريد لا يُرسل. إذا كان المتجر مربوطاً مسبقاً: لا يُرسل رمز جديد.</p>
+
+  <h3>كيف يكتمل الربط؟</h3>
+  <ol>
+    <li>التاجر يسجّل/يدخل في tatabu.io.</li>
+    <li>يفتح <code>/settings/salla</code>.</li>
+    <li>يلصق الرمز الذي وصله على إيميل سلة.</li>
+    <li>الـ API يطابق الرمز مع الهاش، ثم يربط المستخدم بالمتجر في <code>store_user</code> ويمسح الرمز.</li>
+  </ol>
+  <table>
+    <thead><tr><th>السؤال</th><th>الجواب</th></tr></thead>
+    <tbody>
+      <tr><td>هل الإيميل يأتي مع التثبيت مباشرة؟</td><td>لا. الـ webhook يعطي توكن فقط.</td></tr>
+      <tr><td>كيف نحصل على الإيميل؟</td><td>بطلب oauth2/user/info بتوكن سلة.</td></tr>
+      <tr><td>إلى من يُرسل الرمز؟</td><td>إلى إيميل تاجر سلة المحفوظ في merchant_email.</td></tr>
+      <tr><td>هل هذا ينشئ حساب تتبع؟</td><td>لا. الحساب من tatabu.io، والرمز يربط المتجر بذلك الحساب.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>2) أين أجد معرّف متجر سلة؟</h2>
+  <div class="q">سؤال: أين أجد معرّف متجر سلة؟</div>
+  <p>معرّف متجر سلة رقم طويل مثل <code>819005164</code>. ليس رابط المتجر، وليس اسم المستخدم مثل <code>dev-xxxxx</code>، وليس رقم المتجر داخل تتبع.</p>
+  <p>تحتاجه فقط إذا لم يصلك رمز الربط وتريد إعادة إرساله من صفحة ربط سلة.</p>
+  <h3>أسهل طريقة: من واجهة المتجر</h3>
+  <ol>
+    <li>افتح موقع المتجر (الواجهة العامة، ليس لوحة التحكم).</li>
+    <li>اضغط F12 أو Cmd+Option+I.</li>
+    <li>تبويب Console.</li>
+    <li>اكتب <code>salla.config.get('store.id')</code>.</li>
+    <li>انسخ الرقم الظاهر.</li>
+  </ol>
+  <p>هذا نفس الرقم الذي يستخدمه سكربت التتبع.</p>
+  <h3>إن كان متجراً تجريبياً (Partners)</h3>
+  <p>من بوابة الشركاء salla.partners → المتاجر التجريبية. كل متجر يظهر له Merchant ID. هذا هو المعرّف.</p>
+  <h3>بعد الربط في تتبع</h3>
+  <p>إذا ربطت المتجر مرة، يظهر الرقم بجانب اسمه في <code>/settings/salla</code> داخل الأقواس.</p>
+  <table>
+    <thead><tr><th>القيمة</th><th>هل هي المعرّف؟</th></tr></thead>
+    <tbody>
+      <tr><td><code>819005164</code></td><td>نعم</td></tr>
+      <tr><td><code>dev-2dgsh3ftc19bctoz</code></td><td>لا، اسم مستخدم سلة</td></tr>
+      <tr><td><code>https://salla.sa/...</code></td><td>لا، رابط المتجر</td></tr>
+      <tr><td>رقم المتجر في تتبع (stores.id)</td><td>لا، رقم داخلي مختلف</td></tr>
+    </tbody>
+  </table>
+
+  <h2>3) هل جميع التحليلات تأتي من tracker.js؟</h2>
+  <div class="q">سؤال: هل جميع التحليلات تأتي من tracker.js؟</div>
+  <p><span class="no">لا.</span> <code>tracker.js</code> مصدر سلوك الزائر على المتجر فقط. الطلبات وإعلانات تيك توك تأتي من مصادر أخرى.</p>
+  <table>
+    <thead><tr><th>المصدر</th><th>ماذا يغذي اللوحة</th></tr></thead>
+    <tbody>
+      <tr><td>tracker.js → /api/collect</td><td>الزيارات، الجلسات، الصفحات، LCP، التمرير، واتساب، السلة، الوصول للدفع</td></tr>
+      <tr><td>Webhooks سلة order.created / order.updated</td><td>الطلبات الحقيقية، المبلغ، الحالة، اسم العميل والجوال</td></tr>
+      <tr><td>TikTok API إن رُبط الحساب</td><td>أداء الإعلانات ثم تُدمج مع روابط التتبع</td></tr>
+    </tbody>
+  </table>
+  <p>اللوحة نفسها لا تجمع بيانات. <code>MetricsCalculator</code> يحسب المعدلات (ارتداد، تفاعل، تحويل) من الجداول بعد وصول البيانات.</p>
+  <h3>ماذا يأتي من tracker.js</h3>
+  <ul>
+    <li>زائر (visitor_id) وجلسة (session_id)</li>
+    <li>كل مشاهدة صفحة + مدة البقاء</li>
+    <li>رابط الدخول الأول (entry_url) بما فيه UTM</li>
+    <li>LCP إن وُجد</li>
+    <li>أحداث: scroll_50، whatsapp_click، add_to_cart، checkout_reached، purchase، session_end</li>
+  </ul>
+  <p>حدث <code>purchase</code> هنا <strong>ليس الطلب</strong>. هو إشارة من صفحة الشكر لمحاولة ربط الجلسة برقم الطلب لاحقاً.</p>
+  <h3>ماذا لا يأتي منه</h3>
+  <p><strong>الطلبات</strong> لا تُنشأ من الزيارات. سلة ترسل webhook، ثم يُحفظ الطلب، ثم <code>OrderSessionLinker</code> يحاول ربطه بجلسة عبر:</p>
+  <ol>
+    <li>حدث purchase بنفس salla_order_id</li>
+    <li>أو visitor_id داخل بيانات الـ webhook إن وُجد</li>
+  </ol>
+  <p>بدون webhook تظهر الزيارات فارغة من طلبات. تيك توك منفصل: أرقام الإعلان من API تيك توك، والزيارة من tracker.js.</p>
+  <div class="steps">واجهة المتجر ── tracker.js ──► زيارات + أحداث + رحلة التصفح
+سلة ────────── webhooks ──► الطلبات + بيانات العميل
+تيك توك ────── API ──────► أداء الإعلانات
+اللوحة ────── تجميع ─────► معدلات التحويل والارتداد</div>
+
+  <h2>4) عندما يدخل العميل معرّف متجر سلة لربط متجره ماذا يحدث؟</h2>
+  <div class="q">سؤال: عندما يدخل العميل معرّف متجر سلة لربط متجره ماذا يحدث بالتفصيل؟</div>
+  <p>إدخال معرّف متجر سلة <strong>لا يربط المتجر</strong>. يعيد فقط إرسال رمز الربط إلى إيميل التاجر في سلة. الربط الفعلي يحدث بعد لصق ذلك الرمز في الحقل الآخر.</p>
+  <table>
+    <thead><tr><th>الحقل</th><th>الزر</th><th>النتيجة</th></tr></thead>
+    <tbody>
+      <tr><td>معرّف متجر سلة (819005164)</td><td>إرسال الرمز</td><td>يولّد رمزاً جديداً ويرسله بالإيميل</td></tr>
+      <tr><td>رمز الربط (8 أحرف)</td><td>ربط المتجر</td><td>يربط المتجر بحساب تتبع الحالي</td></tr>
+    </tbody>
+  </table>
+  <h3>عند إدخال المعرّف والضغط على «إرسال الرمز»</h3>
+  <p>المستخدم يكون مسجّل الدخول. الواجهة ترسل:</p>
+  <pre>POST /api/integrations/salla/send-claim-code
+Authorization: Bearer &lt;token&gt;
+{ "salla_store_id": 819005164 }</pre>
+  <p>الـ API محمي بـ Sanctum، ومحدود بـ 5 محاولات في الدقيقة. ثم يبحث عن متجر يحقق الشرطين:</p>
+  <ul>
+    <li><code>salla_store_id</code> يطابق الرقم المدخل</li>
+    <li>المتجر غير مربوط بأي مستخدم</li>
+  </ul>
+  <p><strong>المتجر غير موجود، أو مربوط مسبقاً:</strong> لا يحدث شيء. لا إيميل، لا خطأ تفصيلي. الرد دائماً: «إذا كان المتجر مثبّتاً وغير مربوط، أرسلنا رمز الربط إلى إيميل التاجر في سلة.» الرسالة ثابتة عمداً حتى لا يعرف أحد إن كان المتجر موجوداً أو لمن يتبع.</p>
+  <p><strong>المتجر موجود وغير مربوط:</strong></p>
+  <ol>
+    <li>يُولَّد رمز جديد من 8 أحرف.</li>
+    <li>يُحفظ هاش الرمز فقط.</li>
+    <li>تُحدَّث الصلاحية إلى 24 ساعة (الرمز القديم يبطل).</li>
+    <li>إن وُجد merchant_email، تُرسل الرسالة إلى إيميل سلة وليس إلى إيميل حساب تتبع.</li>
+    <li>إن لم يوجد إيميل: الرمز يُحفظ، والبريد لا يُرسل.</li>
+  </ol>
+  <p>شرط مهم: التطبيق يجب أن يكون مثبّتاً على سلة مسبقاً. بدون تثبيت، المعرّف لا يجد صفاً في stores فيصمت النظام.</p>
+  <h3>الربط الفعلي: إدخال الرمز</h3>
+  <pre>POST /api/integrations/salla/claim
+{ "code": "AB23K7M9" }</pre>
+  <ol>
+    <li>يحوّل الرمز إلى أحرف كبيرة.</li>
+    <li>يجلب المتاجر التي لها هاش غير منتهٍ وغير مربوطة.</li>
+    <li>يطابق الرمز بالهاش.</li>
+    <li>إن طابق: يضيف المستخدم الحالي إلى store_user، ثم يمسح الهاش.</li>
+    <li>يعيد بيانات المستخدم مع قائمة المتاجر.</li>
+  </ol>
+  <p>يمكن لنفس الحساب ربط أكثر من متجر، كل واحد برمزه.</p>
+  <div class="steps">تثبيت تطبيق سلة (مرة أولى)
+        ↓
+stores محفوظ + إيميل سلة + رمز أول
+
+المستخدم يدخل المعرّف في تتبع
+        ↓
+هل المتجر موجود وغير مربوط؟
+  لا  → رسالة عامة، لا إيميل
+  نعم → رمز جديد + إيميل إلى merchant_email
+
+المستخدم يلصق الرمز
+        ↓
+store_user ← الربط يتم هنا فقط</div>
+
+  <h2>5) من أين سيأتي Bearer token؟</h2>
+  <div class="q">سؤال: من أين سيأتي token في طلب send-claim-code؟</div>
+  <p>هذا التوكن <strong>ليس توكن سلة</strong>. هو توكن جلسة حساب تتبع بعد تسجيل الدخول، من Laravel Sanctum.</p>
+  <p>عندما يسجّل التاجر دخوله في tatabu.io:</p>
+  <pre>POST /api/login
+{ "email": "...", "password": "..." }</pre>
+  <p>الـ backend ينشئ التوكن:</p>
+  <pre>$token = $user->createToken('dashboard')->plainTextToken;</pre>
+  <p>نفس الشيء يحدث عند التسجيل أو بعد تعيين كلمة المرور. الواجهة تحفظه في المتصفح:</p>
+  <p><code>localStorage.tatabu_token = "1|aBcDeF..."</code></p>
+  <p>بعدها أي طلب من لوحة التحكم — بما فيه send-claim-code — يقرأه تلقائياً ويضعه في الهيدر <code>Authorization: Bearer …</code>. المستخدم لا يكتب التوكن.</p>
+  <p>يثبت هوية <strong>مستخدم تتبع</strong> فقط. لا يثبت ملكية متجر سلة. بدون هذا التوكن يرجع الطلب 401.</p>
+  <table>
+    <thead><tr><th>التوكن</th><th>المصدر</th><th>الاستخدام</th></tr></thead>
+    <tbody>
+      <tr><td>Bearer في هذا الطلب</td><td>تسجيل الدخول إلى تتبع</td><td>صلاحية لوحة التحكم</td></tr>
+      <tr><td>stores.access_token</td><td>webhook app.store.authorize</td><td>استدعاء API سلة (مثل user/info)</td></tr>
+      <tr><td>رمز الربط 8 أحرف</td><td>يُولَّد في تتبع ويُرسل بالإيميل</td><td>ربط المتجر بالحساب</td></tr>
+    </tbody>
+  </table>
+
+  <h2>6) هل سلة ترسل الإيميل بدون توكن؟ وهل يجب تطابق الإيميلين؟</h2>
+  <div class="q">سؤال: هل هذا يعني أن سلة ترسل لي بيانات مثل إيميل المتجر بدون أن أرسل لهم token؟ وهل يعني أن إيميل سلة يجب أن يطابق إيميل تتبع؟</div>
+  <p><span class="no">لا على السؤالين.</span></p>
+  <p><code>send-claim-code</code> لا يكلم سلة أصلاً. لا يرسل لها توكن، ولا يطلب منها الإيميل. يقرأ <code>merchant_email</code> المحفوظ مسبقاً في جدول stores.</p>
+  <h3>هل سلة ترسل الإيميل بدون توكن؟</h3>
+  <p><span class="no">لا.</span> الإيميل يُجلب مرة واحدة عند تثبيت التطبيق، وليس عند إدخال المعرّف.</p>
+  <div class="steps">عند التثبيت:
+سلة → webhook app.store.authorize (يرسل access_token بدون إيميل)
+تتبع → يستخدم هذا التوكن
+      GET accounts.salla.sa/oauth2/user/info
+      ← إيميل التاجر + معرف المتجر
+تتبع يحفظهما في stores.merchant_email
+
+لاحقاً عند إدخال المعرّف:
+تتبع يبحث في قاعدة بياناته فقط
+إن وُجد وغير مربوط → يرسل الرمز إلى merchant_email المحفوظ
+سلة غير موجودة في هذه الخطوة</div>
+  <p>توكن Authorization: Bearer هنا هو جلسة حساب تتبع فقط. ليس توكن سلة.</p>
+  <h3>هل يجب أن يطابق إيميل سلة إيميل تتبع؟</h3>
+  <p><span class="ok">لا.</span> التصميم قائم على أنهما قد يختلفان.</p>
+  <table>
+    <thead><tr><th>الإيميل</th><th>الدور</th></tr></thead>
+    <tbody>
+      <tr><td>إيميل tatabu.io</td><td>حساب اللوحة + توكن Sanctum</td></tr>
+      <tr><td>إيميل سلة merchant_email</td><td>وجهة رسالة رمز الربط</td></tr>
+    </tbody>
+  </table>
+  <p>الرمز يصل إلى إيميل سلة. من يملك الرمز يربطه بأي حساب تتبع مسجّل الدخول، حتى لو الإيميلان مختلفين.</p>
+  <p>مثال: سلة <code>owner@shop.com</code>، تتبع <code>ahmed@gmail.com</code> → الربط يعمل طالما وصله الرمز وأدخله وهو داخل حساب أحمد.</p>
+  <p>لا يوجد في الكود أي مقارنة بين <code>users.email</code> و <code>stores.merchant_email</code> عند send-claim-code أو عند claim.</p>
+
+  <p class="footer">مستند مستخرج من محادثة حول مشروع تتبع (Tatabu) وربطه مع سلة. لا يُعد بديلاً عن الكود المصدري.</p>
+</body>
+</html>

@@ -1,0 +1,404 @@
+#!/usr/bin/env node
+/**
+ * Tatabu Tracker — lightweight client-side analytics for Salla stores
+ */
+(function () {
+  'use strict';
+
+  var script = document.currentScript || document.getElementById('tatabu-tracker');
+  var platform = (script && script.getAttribute('data-platform')) || 'salla';
+  var storeId =
+    (script && script.getAttribute('data-store-id')) ||
+    (typeof window.__TATABU_STORE_ID !== 'undefined' ? window.__TATABU_STORE_ID : null);
+  var endpoint =
+    (script && script.getAttribute('data-endpoint')) ||
+    'https://dashboard.tatabu.io/api/collect';
+
+  if (!storeId && platform !== 'zid') return;
+  var SESSION_TIMEOUT = 30 * 60 * 1000;
+  var VID_KEY = '_tatabu_vid';
+  var SID_KEY = '_tatabu_sid';
+  var LAST_KEY = '_tatabu_last';
+
+  function uuid() {
+    if (crypto && crypto.randomUUID) return crypto.randomUUID();
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+      var r = (Math.random() * 16) | 0;
+      return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+    });
+  }
+
+  function getCookie(name) {
+    var match = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+    return match ? decodeURIComponent(match[1]) : null;
+  }
+
+  function setCookie(name, value, days) {
+    var expires = '';
+    if (days) {
+      var d = new Date();
+      d.setTime(d.getTime() + days * 86400000);
+      expires = '; expires=' + d.toUTCString();
+    }
+    document.cookie = name + '=' + encodeURIComponent(value) + expires + '; path=/; SameSite=Lax';
+  }
+
+  function getVisitorId() {
+    try {
+      var vid = localStorage.getItem(VID_KEY) || getCookie(VID_KEY);
+      if (!vid) {
+        vid = uuid();
+        localStorage.setItem(VID_KEY, vid);
+      }
+      setCookie(VID_KEY, vid, 365);
+      return vid;
+    } catch (e) {
+      var c = getCookie(VID_KEY);
+      if (!c) {
+        c = uuid();
+        setCookie(VID_KEY, c, 365);
+      }
+      return c;
+    }
+  }
+
+  function getSessionState() {
+    try {
+      var raw = localStorage.getItem(SID_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function setSessionState(sid, ts) {
+    try {
+      localStorage.setItem(SID_KEY, JSON.stringify({ sid: sid, ts: ts }));
+      localStorage.setItem(LAST_KEY, String(ts));
+    } catch (e) {}
+  }
+
+  function getOrCreateSessionId() {
+    var now = Date.now();
+    var state = getSessionState();
+    if (state && now - state.ts < SESSION_TIMEOUT) {
+      setSessionState(state.sid, now);
+      return state.sid;
+    }
+    var sid = uuid();
+    setSessionState(sid, now);
+    return sid;
+  }
+
+  function isCrossOrigin(url) {
+    try {
+      return new URL(url, location.href).origin !== location.origin;
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function send(payload) {
+    var identity = { platform: platform };
+    if (platform === 'zid') {
+      if (storeId) identity.external_store_id = String(storeId);
+    } else {
+      identity.store_id = parseInt(storeId, 10);
+    }
+
+    var body = JSON.stringify(
+      Object.assign(
+        {
+          visitor_id: getVisitorId(),
+          url: location.href,
+          referrer: document.referrer || '',
+          timestamp: new Date().toISOString(),
+        },
+        identity,
+        payload
+      )
+    );
+
+    if (navigator.sendBeacon && !isCrossOrigin(endpoint)) {
+      var blob = new Blob([body], { type: 'application/json' });
+      if (navigator.sendBeacon(endpoint, blob)) return;
+    }
+
+    fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: body,
+      keepalive: true,
+      mode: 'cors',
+      credentials: 'omit',
+    }).catch(function () {});
+  }
+
+  var sentEvents = {};
+  var lastTrackedUrl = '';
+  var lcpObserver = null;
+  var pendingLcpMs = null;
+  var pageViewTimer = null;
+  var pageViewPoll = null;
+  var flushPageView = null;
+
+  function clearPageViewSchedule() {
+    if (pageViewTimer) {
+      clearTimeout(pageViewTimer);
+      pageViewTimer = null;
+    }
+    if (pageViewPoll) {
+      clearInterval(pageViewPoll);
+      pageViewPoll = null;
+    }
+  }
+
+  function resetPageEvents() {
+    sentEvents = {};
+    pendingLcpMs = null;
+    flushPageView = null;
+    clearPageViewSchedule();
+    if (lcpObserver) {
+      try {
+        lcpObserver.disconnect();
+      } catch (e) {}
+      lcpObserver = null;
+    }
+  }
+
+  function startLcpObserver() {
+    if (!('PerformanceObserver' in window)) return;
+
+    try {
+      lcpObserver = new PerformanceObserver(function (list) {
+        var entries = list.getEntries();
+        if (!entries.length) return;
+        var last = entries[entries.length - 1];
+        if (!last || last.startTime == null) return;
+        pendingLcpMs = Math.round(last.startTime);
+        if (flushPageView) flushPageView();
+      });
+      lcpObserver.observe({ type: 'largest-contentful-paint', buffered: true });
+    } catch (e) {}
+  }
+
+  function schedulePageView() {
+    clearPageViewSchedule();
+    var targetUrl = location.href;
+    var sent = false;
+
+    function sendOnce() {
+      if (sent || location.href !== targetUrl) return;
+      sent = true;
+      flushPageView = null;
+      clearPageViewSchedule();
+      trackPageView();
+    }
+
+    flushPageView = sendOnce;
+    pageViewPoll = setInterval(function () {
+      if (pendingLcpMs != null) sendOnce();
+    }, 100);
+    pageViewTimer = setTimeout(sendOnce, 8000);
+  }
+
+  function trackEvent(type, meta) {
+    if (sentEvents[type]) return;
+    sentEvents[type] = true;
+    send({ type: 'event', event_type: type, meta: meta || null });
+  }
+
+  function trackPageView() {
+    getOrCreateSessionId();
+    var payload = { type: 'page_view' };
+    if (pendingLcpMs != null) {
+      payload.lcp_ms = pendingLcpMs;
+    }
+    send(payload);
+  }
+
+  function isCheckoutPage() {
+    var path = location.pathname.toLowerCase();
+    return /\/(checkout|cart|payment)(\/|$)/.test(path);
+  }
+
+  function isThankYouPage() {
+    var path = location.pathname + location.search;
+    return /thank|success|complete|order-complete|order-completed|thanks/i.test(path);
+  }
+
+  function extractOrderId() {
+    var meta = document.querySelector('meta[name="order-id"], meta[property="order:id"]');
+    if (meta && meta.getAttribute('content')) return meta.getAttribute('content');
+    // Zid thank-you: /order-completed/{code}/invoice
+    var zid = location.pathname.match(/\/order-completed\/([^\/\?\#]+)/i);
+    if (zid && zid[1]) return decodeURIComponent(zid[1]);
+    var match = location.href.match(/order[_-]?id[=\/](\d+)/i);
+    return match ? match[1] : null;
+  }
+
+  function onScroll() {
+    var scrollTop = window.pageYOffset || document.documentElement.scrollTop;
+    var docHeight = document.documentElement.scrollHeight - document.documentElement.clientHeight;
+    if (docHeight <= 0) return;
+    if (scrollTop / docHeight >= 0.5) trackEvent('scroll_50');
+  }
+
+  function onClick(e) {
+    var el = e.target.closest('a, button');
+    if (!el) return;
+    var href = el.getAttribute('href') || '';
+    if (/wa\.me|whatsapp|api\.whatsapp/i.test(href) || /whatsapp/i.test(el.className || '')) {
+      trackEvent('whatsapp_click');
+    }
+  }
+
+  function zidProductId() {
+    var input = document.querySelector('input[name="product_id"]');
+    return input && input.value ? input.value : null;
+  }
+
+  function trackZidProductPage() {
+    if (platform !== 'zid') return;
+    var id = zidProductId();
+    if (!id) return;
+    trackEvent('product_view', { product_id: id });
+  }
+
+  function hookAddToCart() {
+    document.addEventListener('click', function (e) {
+      var el = e.target.closest('[data-product-id], [data-add-to-cart-form], .add-to-cart, .s-add-to-cart, button[type="submit"]');
+      if (!el) return;
+      var text = (el.textContent || '').trim();
+      if (/أضف|سلة|cart|add/i.test(text) || el.hasAttribute('data-product-id') || el.hasAttribute('data-add-to-cart-form')) {
+        trackEvent('add_to_cart', {
+          product_id: el.getAttribute('data-product-id') || zidProductId(),
+        });
+      }
+    });
+  }
+
+  function trackCurrentPage() {
+    if (location.href === lastTrackedUrl) return;
+    lastTrackedUrl = location.href;
+    resetPageEvents();
+    startLcpObserver();
+    schedulePageView();
+
+    trackZidProductPage();
+    if (platform === 'zid' && !zidProductId()) setTimeout(trackZidProductPage, 600);
+    if (isCheckoutPage()) trackEvent('checkout_reached');
+    if (isThankYouPage()) {
+      var orderId = extractOrderId();
+      var purchaseMeta = { salla_order_id: orderId, order_id: orderId, url: location.href };
+      if (orderId && /[A-Za-z]/.test(orderId)) purchaseMeta.order_code = orderId;
+      trackEvent('purchase', purchaseMeta);
+    }
+  }
+
+  function hookSpaNavigation() {
+    var pushState = history.pushState;
+    var replaceState = history.replaceState;
+
+    history.pushState = function () {
+      pushState.apply(history, arguments);
+      trackCurrentPage();
+    };
+
+    history.replaceState = function () {
+      replaceState.apply(history, arguments);
+      trackCurrentPage();
+    };
+
+    window.addEventListener('popstate', trackCurrentPage);
+
+    setInterval(function () {
+      if (location.href !== lastTrackedUrl) {
+        trackCurrentPage();
+      }
+    }, 1000);
+  }
+
+  function zidDetail(type, detail) {
+    detail = detail || {};
+    if (type === 'productView' || type === 'product_view') {
+      var viewed = detail.productViewd || detail.product || detail;
+      if (viewed && viewed.id) {
+        trackEvent('product_view', { product_id: String(viewed.id), name: viewed.name || null });
+      }
+      return;
+    }
+    if (type === 'addToCart' || type === 'add_to_cart') {
+      var cart = detail.productCart || detail.product || detail;
+      if (cart && cart.id) trackEvent('add_to_cart', { product_id: String(cart.id) });
+      return;
+    }
+    if (type === 'startCheckout' || type === 'start_checkout') {
+      trackEvent('checkout_reached');
+      return;
+    }
+    if (type === 'purchase') {
+      var purchaseId = detail.id || detail.order_id || detail.code || extractOrderId();
+      var meta = {
+        order_id: purchaseId ? String(purchaseId) : null,
+        order_code: detail.code ? String(detail.code) : (purchaseId && /[A-Za-z]/.test(String(purchaseId)) ? String(purchaseId) : null),
+        url: location.href,
+      };
+      trackEvent('purchase', meta);
+    }
+  }
+
+  function bindZidStorefront() {
+    var names = ['productView', 'addToCart', 'startCheckout', 'purchase'];
+    names.forEach(function (name) {
+      document.addEventListener(name, function (event) {
+        zidDetail(name, event && event.detail);
+      });
+      window.addEventListener(name, function (event) {
+        zidDetail(name, event && event.detail);
+      });
+    });
+
+    var bus = window.zid && (window.zid.events || window.zid.analytics);
+    if (bus && typeof bus.on === 'function') {
+      names.forEach(function (name) {
+        bus.on(name, function (payload) {
+          zidDetail(name, payload);
+        });
+      });
+    }
+  }
+
+  function init() {
+    if (!storeId && platform !== 'zid') return;
+
+    trackCurrentPage();
+
+    window.addEventListener('scroll', onScroll, { passive: true });
+    document.addEventListener('click', onClick, true);
+    hookAddToCart();
+    hookSpaNavigation();
+    if (platform === 'zid') bindZidStorefront();
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') {
+        if (flushPageView) flushPageView();
+        send({ type: 'session_end' });
+      } else {
+        getOrCreateSessionId();
+        trackCurrentPage();
+      }
+    });
+
+    window.addEventListener('beforeunload', function () {
+      if (flushPageView) flushPageView();
+      send({ type: 'session_end' });
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

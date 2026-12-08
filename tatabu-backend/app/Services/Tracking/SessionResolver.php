@@ -1,0 +1,151 @@
+<?php
+
+namespace App\Services\Tracking;
+
+use App\Models\EventLog;
+use App\Models\PageView;
+use App\Models\Store;
+use App\Models\TrackingSession;
+use App\Models\Visitor;
+use Carbon\Carbon;
+use Illuminate\Support\Str;
+
+class SessionResolver
+{
+    public const SESSION_TIMEOUT_MINUTES = 30;
+
+    public function __construct(private TrafficClassifier $trafficClassifier) {}
+
+    public function resolve(Store $store, string $visitorUuid, string $currentUrl, ?Carbon $now = null, ?string $referrer = null): array
+    {
+        $now = $now ?? now();
+
+        $visitor = Visitor::query()->firstOrCreate(
+            ['visitor_id' => $visitorUuid, 'store_id' => $store->id],
+            ['first_seen_at' => $now]
+        );
+
+        $session = TrackingSession::query()
+            ->where('store_id', $store->id)
+            ->where('visitor_id', $visitor->id)
+            ->whereNull('ended_at')
+            ->latest('last_activity_at')
+            ->first();
+
+        if ($session && $session->last_activity_at->diffInMinutes($now) >= self::SESSION_TIMEOUT_MINUTES) {
+            $session->update(['ended_at' => $session->last_activity_at]);
+            $session = null;
+        }
+
+        if (! $session) {
+            $entryUrl = $this->normalizeUrl($currentUrl);
+            $session = TrackingSession::query()->create([
+                'session_id' => (string) Str::uuid(),
+                'visitor_id' => $visitor->id,
+                'store_id' => $store->id,
+                'entry_url' => $entryUrl,
+                'started_at' => $now,
+                'last_activity_at' => $now,
+                ...$this->trafficClassifier->attributesFor($entryUrl, $referrer, $store->domain),
+            ]);
+        } else {
+            $session->update(['last_activity_at' => $now]);
+        }
+
+        return ['visitor' => $visitor, 'session' => $session];
+    }
+
+    public function recordPageView(TrackingSession $session, string $url, Carbon $viewedAt, ?int $lcpMs = null): PageView
+    {
+        $previous = PageView::query()
+            ->where('tracking_session_id', $session->id)
+            ->whereNull('duration_seconds')
+            ->latest('viewed_at')
+            ->first();
+
+        if ($previous) {
+            $duration = max(0, $previous->viewed_at->diffInSeconds($viewedAt));
+            $previous->update(['duration_seconds' => $duration]);
+        }
+
+        return PageView::query()->create([
+            'tracking_session_id' => $session->id,
+            'url' => $this->normalizeUrl($url),
+            'viewed_at' => $viewedAt,
+            'lcp_ms' => $lcpMs,
+        ]);
+    }
+
+    public function recordEvent(TrackingSession $session, string $type, ?array $meta, Carbon $occurredAt): EventLog
+    {
+        $exists = EventLog::query()
+            ->where('tracking_session_id', $session->id)
+            ->where('type', $type)
+            ->exists();
+
+        if ($exists && in_array($type, ['scroll_50', 'whatsapp_click', 'add_to_cart', 'checkout_reached'], true)) {
+            return EventLog::query()
+                ->where('tracking_session_id', $session->id)
+                ->where('type', $type)
+                ->first();
+        }
+
+        return EventLog::query()->create([
+            'tracking_session_id' => $session->id,
+            'type' => $type,
+            'meta' => $meta,
+            'occurred_at' => $occurredAt,
+        ]);
+    }
+
+    public function recordActivityPause(TrackingSession $session, Carbon $pausedAt): void
+    {
+        $lastPageView = PageView::query()
+            ->where('tracking_session_id', $session->id)
+            ->whereNull('duration_seconds')
+            ->latest('viewed_at')
+            ->first();
+
+        if ($lastPageView) {
+            $duration = max(0, $lastPageView->viewed_at->diffInSeconds($pausedAt));
+            $lastPageView->update(['duration_seconds' => $duration]);
+        }
+
+        $session->update(['last_activity_at' => $pausedAt]);
+    }
+
+    public function finalizeSession(TrackingSession $session, Carbon $endedAt): void
+    {
+        $lastPageView = PageView::query()
+            ->where('tracking_session_id', $session->id)
+            ->whereNull('duration_seconds')
+            ->latest('viewed_at')
+            ->first();
+
+        if ($lastPageView) {
+            $duration = max(0, $lastPageView->viewed_at->diffInSeconds($endedAt));
+            $lastPageView->update(['duration_seconds' => $duration]);
+        }
+
+        $session->update([
+            'ended_at' => $endedAt,
+            'last_activity_at' => $endedAt,
+        ]);
+    }
+
+    protected function normalizeUrl(string $url): string
+    {
+        $parsed = parse_url($url);
+
+        if (! $parsed) {
+            return Str::limit($url, 2000);
+        }
+
+        $scheme = $parsed['scheme'] ?? 'https';
+        $host = $parsed['host'] ?? '';
+        $path = $parsed['path'] ?? '/';
+        $query = isset($parsed['query']) ? '?'.$parsed['query'] : '';
+
+        return Str::limit("{$scheme}://{$host}{$path}{$query}", 2000);
+    }
+}
