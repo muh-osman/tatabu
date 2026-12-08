@@ -24,6 +24,7 @@ class CollectController extends Controller
             'event_type' => ['nullable', 'string', 'max:100'],
             'meta' => ['nullable', 'array'],
             'lcp_ms' => ['nullable', 'integer', 'min:0', 'max:600000'],
+            'title' => ['nullable', 'string', 'max:255'],
             'timestamp' => ['nullable', 'date'],
             'referrer' => ['nullable', 'string', 'max:2000'],
         ]);
@@ -66,7 +67,8 @@ class CollectController extends Controller
                 $session,
                 $validated['url'],
                 $now,
-                isset($validated['lcp_ms']) ? (int) $validated['lcp_ms'] : null
+                isset($validated['lcp_ms']) ? (int) $validated['lcp_ms'] : null,
+                $validated['title'] ?? null
             );
         }
 

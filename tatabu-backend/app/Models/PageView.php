@@ -10,6 +10,7 @@ class PageView extends Model
     protected $fillable = [
         'tracking_session_id',
         'url',
+        'title',
         'viewed_at',
         'duration_seconds',
         'lcp_ms',

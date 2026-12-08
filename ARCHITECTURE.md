@@ -184,12 +184,12 @@ orders ──► visitors (nullable)
 | الصفحة | API | مصدر البيانات |
 |--------|-----|---------------|
 | رحلة شراء العميل | `/orders`, `/orders/{id}/journey` | `orders` + جلسات الزائر |
-| أداء الروابط | `/campaigns` | تجميع `tracking_sessions` حسب `entry_url` + LCP P75 + bounce/engaged |
-| روابط الدخول | `/entry-links` | نفس التجميع + summary |
+| الزيارات | `/entry-links` | تجميع على الرابط الأساسي: زوار فريدون، مشترين، تفاعل أوسع |
+| تقرير الرابط | `/campaigns?exact=1` | نفس صف الزيارات، بعرض السلوك أو المصادر |
+| حملات TikTok | `/tiktok/campaigns` | تجميع على `entry_url` الخام وتفاعل 10 ثوانٍ مع تمرير 50٪ |
 
-**MetricsCalculator:** visits, bounce_rate, engaged_rate, lcp_p75, conversion — من sessions + events + orders.
+صيغ الأرقام الحالية في [`docs/METRICS.md`](docs/METRICS.md)، والقرارات في [`docs/DECISIONS.md`](docs/DECISIONS.md). لا تُستخدم صيغة الارتداد القديمة في جذر هذا الملف.
 
-- **معدل الارتداد:** زيارة مرتدة إذا لم يتحقق أي من: بقاء ≥10 ث (ظاهر)، صفحتان+، واتساب/سلة/دفع/شراء
 - **session_end:** يسجل توقف النشاط ومدة الصفحة فقط — لا يُنهي الجلسة (تنتهي بعد 30 دقيقة صمت)
 - **SPA:** `tracker.js` يسجل `page_view` عند كل انتقال داخلي بدون reload
 

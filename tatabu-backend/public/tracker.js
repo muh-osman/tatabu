@@ -210,7 +210,7 @@
 
   function trackPageView() {
     getOrCreateSessionId();
-    var payload = { type: 'page_view' };
+    var payload = { type: 'page_view', title: String(document.title || '').slice(0, 255) };
     if (pendingLcpMs != null) {
       payload.lcp_ms = pendingLcpMs;
     }

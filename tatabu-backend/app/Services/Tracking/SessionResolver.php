@@ -55,7 +55,7 @@ class SessionResolver
         return ['visitor' => $visitor, 'session' => $session];
     }
 
-    public function recordPageView(TrackingSession $session, string $url, Carbon $viewedAt, ?int $lcpMs = null): PageView
+    public function recordPageView(TrackingSession $session, string $url, Carbon $viewedAt, ?int $lcpMs = null, ?string $title = null): PageView
     {
         $previous = PageView::query()
             ->where('tracking_session_id', $session->id)
@@ -68,9 +68,12 @@ class SessionResolver
             $previous->update(['duration_seconds' => $duration]);
         }
 
+        $title = is_string($title) ? trim($title) : '';
+
         return PageView::query()->create([
             'tracking_session_id' => $session->id,
             'url' => $this->normalizeUrl($url),
+            'title' => $title === '' ? null : mb_substr($title, 0, 255),
             'viewed_at' => $viewedAt,
             'lcp_ms' => $lcpMs,
         ]);

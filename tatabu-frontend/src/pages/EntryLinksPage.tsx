@@ -1,26 +1,54 @@
 import { useQuery } from '@tanstack/react-query'
 import { endOfMonth, format, startOfMonth, subDays, subMonths } from 'date-fns'
-import { CalendarDays, ExternalLink, Settings2 } from 'lucide-react'
+import { CalendarDays, Search, Settings2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { api, getSelectedStoreId, type CampaignRow, type EntryLinksSummary } from '@/lib/api'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import {
-  cn,
-  displayUrl,
-  formatNumber,
-  formatPercent,
-  formatRelativeAgo,
-  urlCellClass,
-} from '@/lib/utils'
+import { analyticsPrefix, api, getSelectedStoreId, type CampaignRow, type EntryLinksSummary } from '@/lib/api'
 import { getCommonCopy, type CommonCopy } from '@/lib/i18n/appCopy'
 import { getEntryLinksCopy, type EntryLinksCopy } from '@/lib/i18n/entryLinksCopy'
 import { usePublicLang, type PublicLang } from '@/lib/publicLang'
+import { cn, formatCurrency, formatNumber, formatPercent, formatRelativeAgo } from '@/lib/utils'
 
 const ALL_TIME_FROM = '2000-01-01'
-const PAGE_SIZE = 20
+const CARD_KEYS = [
+  'link_count',
+  'unique_visitors',
+  'bounce_rate',
+  'engaged_rate',
+  'stayed_10s',
+  'scroll_50',
+  'add_to_cart',
+  'whatsapp',
+  'checkout',
+  'buyers',
+  'orders_same_session',
+  'orders_30_days',
+  'total_sales',
+  'conversion_rate',
+]
+const COLUMN_KEYS = [
+  'unique_visitors',
+  'bounce_rate',
+  'engaged_rate',
+  'stayed_10s',
+  'scroll_50',
+  'add_to_cart',
+  'whatsapp',
+  'checkout',
+  'buyers',
+  'orders_same_session',
+  'orders_30_days',
+  'sales',
+  'conversion_rate',
+  'last_visit',
+]
+const DEFAULT_CARDS = ['link_count', 'unique_visitors', 'buyers', 'total_sales']
+const DEFAULT_COLUMNS = ['unique_visitors', 'bounce_rate', 'engaged_rate', 'add_to_cart', 'buyers', 'sales', 'conversion_rate']
+const INFO_KEYS = new Set(['bounce_rate', 'engaged_rate', 'conversion_rate'])
 
 function getPresets(common: CommonCopy, copy: EntryLinksCopy) {
   return [
@@ -37,38 +65,40 @@ function getPresets(common: CommonCopy, copy: EntryLinksCopy) {
 function getCardOptions(copy: EntryLinksCopy) {
   return [
     { key: 'link_count', label: copy.cardLinkCount },
-    { key: 'total_visits', label: copy.cardTotalVisits },
-    { key: 'total_add_to_cart', label: copy.cardTotalAddToCart },
-    { key: 'total_orders', label: copy.cardTotalOrders },
-    { key: 'conversion_rate', label: copy.cardConversionRate },
-    { key: 'engaged_rate', label: copy.cardEngagedRate },
+    { key: 'unique_visitors', label: copy.cardUniqueVisitors },
     { key: 'bounce_rate', label: copy.cardBounceRate },
-    { key: 'stayed_10s_rate', label: copy.cardStayed10s },
-    { key: 'scroll_50_rate', label: copy.cardScroll50 },
-    { key: 'whatsapp_rate', label: copy.cardWhatsapp },
-    { key: 'checkout_rate', label: copy.cardCheckout },
-    { key: 'orders_same_session_rate', label: copy.cardOrdersSameSession },
+    { key: 'engaged_rate', label: copy.cardEngagedRate },
+    { key: 'stayed_10s', label: copy.cardStayed10s },
+    { key: 'scroll_50', label: copy.cardScroll50 },
+    { key: 'add_to_cart', label: copy.cardTotalAddToCart },
+    { key: 'whatsapp', label: copy.cardWhatsapp },
+    { key: 'checkout', label: copy.cardCheckout },
+    { key: 'buyers', label: copy.cardBuyers },
+    { key: 'orders_same_session', label: copy.cardOrdersSameSession },
+    { key: 'orders_30_days', label: copy.cardOrders30Days },
+    { key: 'total_sales', label: copy.cardSales },
+    { key: 'conversion_rate', label: copy.cardConversionRate },
   ]
 }
 
 function getColumnOptions(copy: EntryLinksCopy) {
   return [
-    { key: 'visits', label: copy.colVisits },
-    { key: 'engaged_rate', label: copy.colEngagedRate },
-    { key: 'orders', label: copy.colOrders },
-    { key: 'last_visit', label: copy.colLastVisit },
-    { key: 'conversion_rate', label: copy.colConversionRate },
+    { key: 'unique_visitors', label: copy.colUniqueVisitors },
     { key: 'bounce_rate', label: copy.colBounceRate },
+    { key: 'engaged_rate', label: copy.colEngagedRate },
     { key: 'stayed_10s', label: copy.colStayed10s },
     { key: 'scroll_50', label: copy.colScroll50 },
     { key: 'add_to_cart', label: copy.colAddToCart },
     { key: 'whatsapp', label: copy.colWhatsapp },
     { key: 'checkout', label: copy.colCheckout },
+    { key: 'buyers', label: copy.colBuyers },
+    { key: 'orders_same_session', label: copy.colOrdersSameSession },
+    { key: 'orders_30_days', label: copy.colOrders30Days },
+    { key: 'sales', label: copy.colSales },
+    { key: 'conversion_rate', label: copy.colConversionRate },
+    { key: 'last_visit', label: copy.colLastVisit },
   ]
 }
-
-const DEFAULT_CARDS = ['link_count', 'total_visits', 'total_add_to_cart', 'total_orders']
-const DEFAULT_COLUMNS = ['visits', 'engaged_rate', 'orders', 'last_visit']
 
 function getRange(preset: string, from: string, to: string) {
   const now = new Date()
@@ -97,80 +127,128 @@ function getRange(preset: string, from: string, to: string) {
 }
 
 function prefsKey(name: string) {
-  return `tatabu_entry_${name}_${getSelectedStoreId() ?? 'default'}`
+  return `tatabu_entry_v2_${name}_${getSelectedStoreId() ?? 'default'}`
 }
 
-function readPrefs(name: string, fallback: string[]): string[] {
+function readList(name: string, fallback: string[], allowed: string[]): string[] {
   try {
     const raw = localStorage.getItem(prefsKey(name))
     if (!raw) return fallback
-    const parsed = JSON.parse(raw) as string[]
-    return Array.isArray(parsed) && parsed.length ? parsed : fallback
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return fallback
+    return [...new Set(parsed.filter((key): key is string => typeof key === 'string' && allowed.includes(key)))]
   } catch {
     return fallback
   }
 }
 
-function writePrefs(name: string, value: string[]) {
+function readPageSize(): 10 | 25 | 50 | 100 {
+  const raw = localStorage.getItem(prefsKey('page_size'))
+  if (raw === '10' || raw === '25' || raw === '50' || raw === '100') return Number(raw) as 10 | 25 | 50 | 100
+  return 10
+}
+
+function writePrefs(name: string, value: string[] | number) {
   localStorage.setItem(prefsKey(name), JSON.stringify(value))
 }
+
+function reportPath(url: string, range: { from: string; to: string }, preset: string, view: 'behavior' | 'sources') {
+  const params = new URLSearchParams({ url, from: range.from, to: range.to, preset, view })
+  return `${analyticsPrefix()}/campaigns/report?${params.toString()}`
+}
+
+function infoText(key: string, copy: EntryLinksCopy) {
+  if (key === 'bounce_rate') return copy.infoBounce
+  if (key === 'engaged_rate') return copy.infoEngaged
+  if (key === 'conversion_rate') return copy.infoConversion
+  return ''
+}
+
+function pageLabel(url: string, title: string | null | undefined, homepage: string) {
+  if (title?.trim()) return title.trim()
+  try {
+    const path = decodeURIComponent(new URL(url).pathname)
+    if (!path || path === '/') return homepage
+    return path
+  } catch {
+    return url
+  }
+}
+
+function pageList(page: number, last: number) {
+  const raw = [1, page - 2, page - 1, page, page + 1, page + 2, last].filter((n) => n >= 1 && n <= last)
+  const nums = [...new Set(raw)].sort((a, b) => a - b)
+  const items: Array<number | 'gap'> = []
+  nums.forEach((n, index) => {
+    if (index > 0 && n - nums[index - 1] > 1) items.push('gap')
+    items.push(n)
+  })
+  return items
+}
+
+const pct = (value?: number | null) => formatPercent(value, 0)
 
 export function EntryLinksPage() {
   const { lang } = usePublicLang()
   const common = getCommonCopy(lang)
   const copy = getEntryLinksCopy(lang)
+  const [searchParams] = useSearchParams()
   const presets = getPresets(common, copy)
   const cardOptions = getCardOptions(copy)
   const columnOptions = getColumnOptions(copy)
-  const [preset, setPreset] = useState('30days')
-  const [from, setFrom] = useState(format(subDays(new Date(), 30), 'yyyy-MM-dd'))
-  const [to, setTo] = useState(format(new Date(), 'yyyy-MM-dd'))
+  const [preset, setPreset] = useState(searchParams.get('preset') || '30days')
+  const [from, setFrom] = useState(searchParams.get('from') || format(subDays(new Date(), 30), 'yyyy-MM-dd'))
+  const [to, setTo] = useState(searchParams.get('to') || format(new Date(), 'yyyy-MM-dd'))
   const [sortBy, setSortBy] = useState('visits')
   const [minVisits, setMinVisits] = useState(0)
-  const [offset, setOffset] = useState(0)
-  const [rows, setRows] = useState<CampaignRow[]>([])
-  const [cards, setCards] = useState<string[]>(() => readPrefs('cards', DEFAULT_CARDS))
-  const [columns, setColumns] = useState<string[]>(() => readPrefs('columns', DEFAULT_COLUMNS))
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState<10 | 25 | 50 | 100>(readPageSize)
+  const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [suggestOpen, setSuggestOpen] = useState(false)
+  const [cards, setCards] = useState<string[]>(() => readList('cards', DEFAULT_CARDS, CARD_KEYS).slice(0, 4))
+  const [columns, setColumns] = useState<string[]>(() => readList('columns', DEFAULT_COLUMNS, COLUMN_KEYS))
   const [showCardPicker, setShowCardPicker] = useState(false)
   const [showColumnPicker, setShowColumnPicker] = useState(false)
 
   const storeId = getSelectedStoreId()
   const range = useMemo(() => getRange(preset, from, to), [preset, from, to])
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 300)
+    return () => window.clearTimeout(timer)
+  }, [search])
+
+  useEffect(() => {
+    setCards(readList('cards', DEFAULT_CARDS, CARD_KEYS).slice(0, 4))
+    setColumns(readList('columns', DEFAULT_COLUMNS, COLUMN_KEYS))
+    setPageSize(readPageSize())
+    setPage(1)
+  }, [storeId])
+
   const query = useQuery({
-    queryKey: ['entry-links', storeId, range, sortBy, minVisits, offset],
+    queryKey: ['entry-links', storeId, range, sortBy, minVisits, page, pageSize, debouncedSearch],
     queryFn: () =>
       api.entryLinks({
         from: range.from,
         to: range.to,
         sort_by: sortBy,
         sort_dir: 'desc',
-        limit: PAGE_SIZE,
-        offset,
+        page,
+        per_page: pageSize,
         min_visits: minVisits,
+        ...(debouncedSearch ? { q: debouncedSearch } : {}),
       }),
   })
 
-  useEffect(() => {
-    setOffset(0)
-    setRows([])
-  }, [storeId])
-
-  useEffect(() => {
-    const data = query.data?.data ?? []
-    setRows((prev) => (offset === 0 ? data : [...prev, ...data]))
-  }, [query.data, offset])
-
-  function resetList(next: () => void) {
-    setOffset(0)
-    setRows([])
+  function resetPage(next: () => void) {
+    setPage(1)
     next()
   }
 
   function toggleCard(key: string) {
     setCards((prev) => {
-      const selected = prev.includes(key)
-      const next = selected ? prev.filter((item) => item !== key) : prev.length < 4 ? [...prev, key] : prev
+      const next = prev.includes(key) ? prev.filter((item) => item !== key) : prev.length < 4 ? [...prev, key] : prev
       writePrefs('cards', next)
       return next
     })
@@ -179,22 +257,31 @@ export function EntryLinksPage() {
   function toggleColumn(key: string) {
     setColumns((prev) => {
       const next = prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]
-      const saved = next.length ? next : DEFAULT_COLUMNS
-      writePrefs('columns', saved)
-      return saved
+      writePrefs('columns', next)
+      return next
     })
   }
 
+  function changePageSize(value: string) {
+    const next = value === '25' || value === '50' || value === '100' ? Number(value) as 25 | 50 | 100 : 10
+    setPageSize(next)
+    setPage(1)
+    writePrefs('page_size', next)
+  }
+
   const summary = query.data?.summary
-  const maxVisits = Math.max(1, ...rows.map((row) => row.visits))
+  const rows = query.data?.data ?? []
+  const total = query.data?.total ?? 0
+  const lastPage = query.data?.last_page ?? 1
+  const rangeStart = total === 0 ? 0 : (page - 1) * pageSize + 1
+  const rangeEnd = Math.min(page * pageSize, total)
+  const suggestions = suggestOpen && debouncedSearch ? query.data?.suggestions ?? [] : []
 
   return (
     <div className="min-w-0 space-y-6">
       <div>
         <h1 className="text-xl font-bold sm:text-2xl">{copy.title}</h1>
-        <p className="mt-1 text-sm text-[var(--color-muted-foreground)]">
-          {copy.subtitle}
-        </p>
+        <p className="mt-1 text-sm text-[var(--color-muted-foreground)]">{copy.subtitle}</p>
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -202,7 +289,7 @@ export function EntryLinksPage() {
           <Label>{common.period}</Label>
           <div className="relative">
             <CalendarDays className="pointer-events-none absolute top-2.5 start-3 size-4 text-[var(--color-muted-foreground)]" />
-            <Select className="ps-9" value={preset} onChange={(e) => resetList(() => setPreset(e.target.value))}>
+            <Select className="ps-9" value={preset} onChange={(e) => resetPage(() => setPreset(e.target.value))}>
               {presets.map((item) => (
                 <option key={item.value} value={item.value}>{item.label}</option>
               ))}
@@ -213,17 +300,17 @@ export function EntryLinksPage() {
           <>
             <div className="space-y-2">
               <Label>{common.from}</Label>
-              <Input type="date" value={from} onChange={(e) => resetList(() => setFrom(e.target.value))} />
+              <Input type="date" value={from} onChange={(e) => resetPage(() => setFrom(e.target.value))} />
             </div>
             <div className="space-y-2">
               <Label>{common.to}</Label>
-              <Input type="date" value={to} onChange={(e) => resetList(() => setTo(e.target.value))} />
+              <Input type="date" value={to} onChange={(e) => resetPage(() => setTo(e.target.value))} />
             </div>
           </>
         )}
         <div className="space-y-2">
           <Label>{copy.showLinksThatAchieved}</Label>
-          <Select value={String(minVisits)} onChange={(e) => resetList(() => setMinVisits(Number(e.target.value)))}>
+          <Select value={String(minVisits)} onChange={(e) => resetPage(() => setMinVisits(Number(e.target.value)))}>
             <option value="0">{copy.allLinks}</option>
             <option value="5">{copy.moreThan5}</option>
             <option value="50">{copy.moreThan50}</option>
@@ -232,48 +319,56 @@ export function EntryLinksPage() {
         </div>
         <div className="space-y-2">
           <Label>{copy.sortBy}</Label>
-          <Select value={sortBy} onChange={(e) => resetList(() => setSortBy(e.target.value))}>
+          <Select value={sortBy} onChange={(e) => resetPage(() => setSortBy(e.target.value))}>
             <option value="visits">{copy.sortVisits}</option>
             <option value="orders">{copy.sortOrders}</option>
             <option value="conversion_rate">{copy.sortConversion}</option>
             <option value="engaged_rate">{copy.sortEngaged}</option>
             <option value="last_visit_at">{copy.sortLatest}</option>
+            <option value="sales">{copy.sortSales}</option>
           </Select>
         </div>
       </div>
 
       <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            className="inline-flex items-center gap-2 text-sm font-medium text-[var(--color-primary)]"
-            onClick={() => setShowCardPicker((open) => !open)}
-          >
-            <Settings2 className="size-4" />
-            {copy.customizeCards}
-            <span className="text-xs text-[var(--color-muted-foreground)]">{copy.pick4Cards}</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          className="inline-flex items-center gap-2 text-sm font-medium text-[var(--color-primary)]"
+          onClick={() => setShowCardPicker((open) => !open)}
+        >
+          <Settings2 className="size-4" />
+          {copy.customizeCards}
+          <span className="text-xs text-[var(--color-muted-foreground)]">{copy.pick4Cards}</span>
+        </button>
         {showCardPicker && (
           <div className="flex flex-wrap gap-2 rounded-xl border bg-white p-3">
-            {cardOptions.map((option) => (
-              <button
-                key={option.key}
-                type="button"
-                onClick={() => toggleCard(option.key)}
-                className={cn(
-                  'rounded-full border px-3 py-1 text-xs',
-                  cards.includes(option.key) ? 'bg-[var(--color-primary)] text-white' : 'bg-white'
-                )}
-              >
-                {option.label}
-              </button>
-            ))}
+            <p className="w-full text-xs text-[var(--color-muted-foreground)]">{copy.orderHint}</p>
+            {cardOptions.map((option) => {
+              const order = cards.indexOf(option.key)
+              return (
+                <button
+                  key={option.key}
+                  type="button"
+                  onClick={() => toggleCard(option.key)}
+                  className={cn(
+                    'inline-flex items-center rounded-full border px-3 py-1 text-xs',
+                    order >= 0 ? 'bg-[var(--color-primary)] text-white' : 'bg-white',
+                  )}
+                >
+                  {order >= 0 && (
+                    <span className="me-1 inline-flex size-4 items-center justify-center rounded-full bg-white/25 text-[10px]">
+                      {order + 1}
+                    </span>
+                  )}
+                  {option.label}
+                </button>
+              )
+            })}
           </div>
         )}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {cards.slice(0, 4).map((key) => (
-            <SummaryCard key={key} metricKey={key} summary={summary} lang={lang} />
+          {cards.map((key) => (
+            <SummaryCard key={key} metricKey={key} summary={summary} copy={copy} />
           ))}
         </div>
       </div>
@@ -288,31 +383,76 @@ export function EntryLinksPage() {
           >
             <Settings2 className="size-4" />
             {copy.customizeColumns}
-            <span className="text-xs text-[var(--color-muted-foreground)]">
-              {copy.displayed} ({formatNumber(columns.length + 1)})
-            </span>
           </button>
         </CardHeader>
         <CardContent className="px-3 sm:px-6">
           {showColumnPicker && (
             <div className="mb-4 flex flex-wrap gap-2 rounded-xl border p-3">
-              {columnOptions.map((option) => (
-                <button
-                  key={option.key}
-                  type="button"
-                  onClick={() => toggleColumn(option.key)}
-                  className={cn(
-                    'rounded-full border px-3 py-1 text-xs',
-                    columns.includes(option.key) ? 'bg-[var(--color-primary)] text-white' : 'bg-white'
-                  )}
-                >
-                  {option.label}
-                </button>
-              ))}
+              <p className="w-full text-xs text-[var(--color-muted-foreground)]">{copy.orderHint}</p>
+              {columnOptions.map((option) => {
+                const order = columns.indexOf(option.key)
+                return (
+                  <button
+                    key={option.key}
+                    type="button"
+                    onClick={() => toggleColumn(option.key)}
+                    className={cn(
+                      'inline-flex items-center rounded-full border px-3 py-1 text-xs',
+                      order >= 0 ? 'bg-[var(--color-primary)] text-white' : 'bg-white',
+                    )}
+                  >
+                    {order >= 0 && (
+                      <span className="me-1 inline-flex size-4 items-center justify-center rounded-full bg-white/25 text-[10px]">
+                        {order + 1}
+                      </span>
+                    )}
+                    {option.label}
+                  </button>
+                )
+              })}
             </div>
           )}
 
-          {query.isLoading && rows.length === 0 ? (
+          <div className="relative mb-4">
+            <Search className="pointer-events-none absolute top-2.5 start-3 size-4 text-[var(--color-muted-foreground)]" />
+            <Input
+              className="ps-9"
+              value={search}
+              placeholder={copy.searchPlaceholder}
+              autoComplete="off"
+              onChange={(event) => {
+                setSuggestOpen(true)
+                setSearch(event.target.value)
+                setPage(1)
+              }}
+              onFocus={() => setSuggestOpen(true)}
+              onBlur={() => window.setTimeout(() => setSuggestOpen(false), 150)}
+            />
+            {suggestions.length > 0 && (
+              <div className="absolute z-20 mt-1 w-full overflow-hidden rounded-lg border bg-white shadow-sm">
+                {suggestions.map((item) => (
+                  <button
+                    key={item.entry_url}
+                    type="button"
+                    className="flex w-full items-center justify-between gap-3 px-3 py-2 text-start hover:bg-[var(--color-muted)]"
+                    onClick={() => {
+                      setSearch(item.entry_url)
+                      setDebouncedSearch(item.entry_url)
+                      setSuggestOpen(false)
+                      setPage(1)
+                    }}
+                  >
+                    <span dir="ltr" className="min-w-0 truncate text-sm">{item.entry_url}</span>
+                    <span className="shrink-0 text-xs text-[var(--color-muted-foreground)]">
+                      {formatNumber(item.visits)} {copy.visitUnit}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {query.isLoading ? (
             <p>{common.loading}</p>
           ) : query.isError ? (
             <p className="text-sm text-red-600">
@@ -324,142 +464,201 @@ export function EntryLinksPage() {
                 <Table className="min-w-[720px]">
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="min-w-[12rem] sm:min-w-[16rem]">{copy.colEntryLink}</TableHead>
+                      <TableHead className="min-w-[12rem]">{copy.colEntryPage}</TableHead>
                       {columns.map((key) => (
                         <TableHead key={key} className="whitespace-nowrap">
-                          {columnOptions.find((item) => item.key === key)?.label}
+                          <span className="inline-flex items-center">
+                            {columnOptions.find((item) => item.key === key)?.label}
+                            {INFO_KEYS.has(key) && <InfoTip label={`${copy.infoAria} ${columnOptions.find((item) => item.key === key)?.label ?? ''}`} text={infoText(key, copy)} />}
+                          </span>
                         </TableHead>
                       ))}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {rows.map((row) => (
+                    {rows.length ? rows.map((row) => (
                       <TableRow key={row.entry_url}>
-                        <TableCell className={urlCellClass}>
-                          <a
-                            href={row.entry_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            dir="ltr"
-                            className="inline-flex max-w-full items-start gap-2 text-left"
-                          >
-                            <span className="break-all whitespace-normal">{displayUrl(row.entry_url)}</span>
-                            <ExternalLink className="mt-0.5 size-3 shrink-0 text-[var(--color-muted-foreground)]" />
-                          </a>
+                        <TableCell>
+                          <div className="max-w-[16rem]">
+                            <p className="truncate text-sm font-semibold" title={pageLabel(row.entry_url, row.page_title, copy.homepage)}>
+                              {pageLabel(row.entry_url, row.page_title, copy.homepage)}
+                            </p>
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs">
+                              <Link className="font-medium text-[var(--color-primary)] hover:underline" to={reportPath(row.entry_url, range, preset, 'sources')}>
+                                {copy.openSources}
+                              </Link>
+                              <span className="h-3 w-px bg-[var(--color-border)]" />
+                              <Link className="font-medium text-[var(--color-primary)] hover:underline" to={reportPath(row.entry_url, range, preset, 'behavior')}>
+                                {copy.openBehavior}
+                              </Link>
+                            </div>
+                          </div>
                         </TableCell>
                         {columns.map((key) => (
                           <TableCell key={key} className="whitespace-nowrap">
-                            {renderColumn(row, key, maxVisits, lang)}
+                            {renderColumn(row, key, lang)}
                           </TableCell>
                         ))}
                       </TableRow>
-                    ))}
+                    )) : (
+                      <TableRow>
+                        <TableCell colSpan={columns.length + 1} className="text-center text-[var(--color-muted-foreground)]">
+                          {copy.noMatches}
+                        </TableCell>
+                      </TableRow>
+                    )}
                   </TableBody>
                 </Table>
               </div>
 
               <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-sm text-[var(--color-muted-foreground)]">
-                  {copy.showing} {formatNumber(rows.length)} {copy.outOf} {formatNumber(query.data?.total ?? rows.length)} {copy.linkWord}
+                  {copy.showing} {formatNumber(rangeStart)}–{formatNumber(rangeEnd)} {copy.outOf} {formatNumber(total)} {copy.linkWord}
                 </p>
-                {query.data?.has_more && (
-                  <Button variant="outline" className="w-full sm:w-auto" onClick={() => setOffset((value) => value + PAGE_SIZE)}>
-                    {copy.showAllLinks}
-                  </Button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>
+                      {copy.prev}
+                    </Button>
+                    {pageList(page, lastPage).map((item, index) =>
+                      item === 'gap' ? (
+                        <span key={`gap-${index}`} className="px-1 text-sm text-[var(--color-muted-foreground)]">…</span>
+                      ) : (
+                        <Button
+                          key={item}
+                          variant={item === page ? 'default' : 'outline'}
+                          size="sm"
+                          onClick={() => setPage(item)}
+                        >
+                          {formatNumber(item)}
+                        </Button>
+                      ),
+                    )}
+                    <Button variant="outline" size="sm" disabled={page >= lastPage} onClick={() => setPage((current) => current + 1)}>
+                      {copy.next}
+                    </Button>
+                  </div>
+                  <Label className="flex items-center gap-2 text-sm">
+                    {copy.pageSize}
+                    <Select value={String(pageSize)} onChange={(event) => changePageSize(event.target.value)} className="h-8 w-20">
+                      <option value="10">10</option>
+                      <option value="25">25</option>
+                      <option value="50">50</option>
+                      <option value="100">100</option>
+                    </Select>
+                  </Label>
+                </div>
               </div>
             </>
           )}
         </CardContent>
       </Card>
+
     </div>
   )
 }
 
-function SummaryCard({ metricKey, summary, lang }: { metricKey: string; summary?: EntryLinksSummary; lang: PublicLang }) {
-  const copy = getEntryLinksCopy(lang)
+function InfoTip({ label, text }: { label: string; text: string }) {
+  const [open, setOpen] = useState(false)
+  if (!text) return null
+
+  return (
+    <span className="relative inline-block">
+      <button
+        type="button"
+        className="px-1 text-base leading-none text-slate-500"
+        aria-label={label}
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        ⓘ
+      </button>
+      {open && (
+        <span className="absolute end-0 top-6 z-20 w-60 rounded-lg border bg-white p-3 text-start text-xs font-normal leading-6 text-[var(--color-foreground)] shadow-md">
+          {text}
+        </span>
+      )}
+    </span>
+  )
+}
+
+function SummaryCard({
+  metricKey,
+  summary,
+  copy,
+}: {
+  metricKey: string
+  summary?: EntryLinksSummary
+  copy: EntryLinksCopy
+}) {
   const option = getCardOptions(copy).find((item) => item.key === metricKey)
-  const value = cardValue(metricKey, copy, summary)
 
   return (
     <Card>
       <CardContent className="pt-6">
-        <p className="text-sm text-[var(--color-muted-foreground)]">{option?.label}</p>
-        <p className="mt-2 text-3xl font-bold">{value.primary}</p>
-        {value.secondary && (
-          <p className="mt-1 text-xs text-[var(--color-muted-foreground)]">{value.secondary}</p>
-        )}
+        <p className="text-sm text-[var(--color-muted-foreground)]">
+          <span className="inline-flex items-center">
+            {option?.label}
+            {INFO_KEYS.has(metricKey) && <InfoTip label={`${copy.infoAria} ${option?.label ?? ''}`} text={infoText(metricKey, copy)} />}
+          </span>
+        </p>
+        <p className="mt-2 text-3xl font-bold">{cardValue(metricKey, summary)}</p>
       </CardContent>
     </Card>
   )
 }
 
-function cardValue(key: string, copy: EntryLinksCopy, summary?: EntryLinksSummary): { primary: string; secondary?: string } {
-  if (!summary) return { primary: '—' }
+function cardValue(key: string, summary?: EntryLinksSummary) {
+  if (!summary) return '—'
 
   switch (key) {
     case 'link_count':
-      return { primary: formatNumber(summary.link_count) }
-    case 'total_visits':
-      return { primary: formatNumber(summary.total_visits) }
-    case 'total_orders':
-      return { primary: formatNumber(summary.total_orders) }
-    case 'total_add_to_cart':
-      return { primary: formatPercent(summary.add_to_cart_rate), secondary: `${formatNumber(summary.total_add_to_cart)} ${copy.addUnit}` }
+      return formatNumber(summary.link_count)
+    case 'unique_visitors':
+      return formatNumber(summary.total_unique_visitors)
+    case 'buyers':
+      return formatNumber(summary.total_buyers)
+    case 'total_sales':
+      return formatCurrency(summary.total_sales)
+    case 'add_to_cart':
+      return formatNumber(summary.total_add_to_cart)
+    case 'stayed_10s':
+      return formatNumber(summary.total_stayed_10s)
+    case 'scroll_50':
+      return formatNumber(summary.total_scroll_50)
+    case 'whatsapp':
+      return formatNumber(summary.total_whatsapp)
+    case 'checkout':
+      return formatNumber(summary.total_checkout)
+    case 'orders_same_session':
+      return formatNumber(summary.total_orders_same_session)
+    case 'orders_30_days':
+      return formatNumber(summary.total_orders_30_days)
     case 'conversion_rate':
-      return { primary: formatPercent(summary.conversion_rate), secondary: `${formatNumber(summary.total_orders)} ${copy.orderUnit}` }
+      return pct(summary.conversion_rate)
     case 'engaged_rate':
-      return { primary: formatPercent(summary.engaged_rate), secondary: `${formatNumber(summary.total_engaged)} ${copy.visitUnit}` }
+      return pct(summary.engaged_rate)
     case 'bounce_rate':
-      return { primary: formatPercent(summary.bounce_rate), secondary: `${formatNumber(summary.total_bounce)} ${copy.visitUnit}` }
-    case 'stayed_10s_rate':
-      return { primary: formatPercent(summary.stayed_10s_rate), secondary: `${formatNumber(summary.total_stayed_10s)} ${copy.visitUnit}` }
-    case 'scroll_50_rate':
-      return { primary: formatPercent(summary.scroll_50_rate), secondary: `${formatNumber(summary.total_scroll_50)} ${copy.visitUnit}` }
-    case 'whatsapp_rate':
-      return { primary: formatPercent(summary.whatsapp_rate), secondary: `${formatNumber(summary.total_whatsapp)} ${copy.visitUnit}` }
-    case 'checkout_rate':
-      return { primary: formatPercent(summary.checkout_rate), secondary: `${formatNumber(summary.total_checkout)} ${copy.visitUnit}` }
-    case 'orders_same_session_rate':
-      return { primary: formatPercent(summary.orders_same_session_rate), secondary: `${formatNumber(summary.total_orders_same_session)} ${copy.orderUnit}` }
+      return pct(summary.bounce_rate)
     default:
-      return { primary: '—' }
+      return '—'
   }
 }
 
-function renderColumn(row: CampaignRow, key: string, maxVisits: number, lang: PublicLang) {
-  const copy = getEntryLinksCopy(lang)
-  if (key === 'visits') {
-    return (
-      <div className="min-w-[90px]">
-        <p className="font-semibold">{formatNumber(row.visits)}</p>
-        <div className="mt-1 h-1.5 rounded-full bg-[var(--color-muted)]">
-          <div
-            className="h-1.5 rounded-full bg-[var(--color-primary)]"
-            style={{ width: `${Math.max(6, (row.visits / maxVisits) * 100)}%` }}
-          />
-        </div>
-      </div>
-    )
-  }
-  if (key === 'orders') return formatNumber(row.orders)
+function renderColumn(row: CampaignRow, key: string, lang: PublicLang) {
+  if (key === 'unique_visitors') return formatNumber(row.unique_visitors)
+  if (key === 'buyers') return formatNumber(row.buyers)
+  if (key === 'add_to_cart') return formatNumber(row.add_to_cart)
+  if (key === 'sales') return formatCurrency(row.sales)
   if (key === 'last_visit') return formatRelativeAgo(row.last_visit_at, lang)
-  if (key === 'conversion_rate') return <RateCount rate={row.conversion_rate} count={row.orders} unit={copy.orderUnit} />
-  if (key === 'engaged_rate') return <RateCount rate={row.engaged_rate} count={row.engaged_count} unit={copy.visitUnit} />
-  if (key === 'bounce_rate') return <RateCount rate={row.bounce_rate} count={row.bounce_count} unit={copy.visitUnit} />
-  if (key === 'stayed_10s') return <RateCount rate={row.stayed_10s_rate} count={row.stayed_10s} unit={copy.visitUnit} />
-  if (key === 'scroll_50') return <RateCount rate={row.scroll_50_rate} count={row.scroll_50} unit={copy.visitUnit} />
-  if (key === 'add_to_cart') return <RateCount rate={row.add_to_cart_rate} count={row.add_to_cart} unit={copy.visitUnit} />
-  if (key === 'whatsapp') return <RateCount rate={row.whatsapp_rate} count={row.whatsapp_clicks} unit={copy.visitUnit} />
-  if (key === 'checkout') return <RateCount rate={row.checkout_rate} count={row.checkout_reached} unit={copy.visitUnit} />
+  if (key === 'conversion_rate') return pct(row.conversion_rate)
+  if (key === 'engaged_rate') return pct(row.engaged_rate)
+  if (key === 'bounce_rate') return pct(row.bounce_rate)
+  if (key === 'stayed_10s') return pct(row.stayed_10s_rate)
+  if (key === 'scroll_50') return pct(row.scroll_50_rate)
+  if (key === 'whatsapp') return pct(row.whatsapp_rate)
+  if (key === 'checkout') return pct(row.checkout_rate)
+  if (key === 'orders_same_session') return pct(row.orders_same_session_rate)
+  if (key === 'orders_30_days') return pct(row.orders_30_days_rate)
   return '—'
-}
-
-function RateCount({ rate, count, unit }: { rate?: number; count?: number; unit: string }) {
-  return (
-    <div>
-      <p className="font-semibold">{formatPercent(rate)}</p>
-      <p className="text-xs text-[var(--color-muted-foreground)]">{formatNumber(count)} {unit}</p>
-    </div>
-  )
 }

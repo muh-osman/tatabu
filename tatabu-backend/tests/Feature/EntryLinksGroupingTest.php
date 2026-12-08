@@ -1,0 +1,214 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\EventLog;
+use App\Models\Order;
+use App\Models\PageView;
+use App\Models\Store;
+use App\Models\TrackingSession;
+use App\Models\TrafficSource;
+use App\Models\User;
+use App\Models\Visitor;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+
+class EntryLinksGroupingTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_entry_links_group_tracking_params_and_keep_sources_and_sales(): void
+    {
+        [$store] = $this->actingStore();
+        TrafficSource::query()->where('name', 'Google')->update(['logo' => 'https://cdn.test/google.png']);
+
+        $from = now()->subDays(7)->toDateString();
+        $to = now()->toDateString();
+        $tiktok = $this->makeSession($store, 'https://shop.test/products/car?utm_source=tiktok&ttclid=abc', 'TikTok', 'ad');
+        $google = $this->makeSession($store, 'https://shop.test/products/car?gclid=xyz', 'Google', 'ad');
+        $this->makeSession($store, 'https://shop.test/products/car?color=red&utm_medium=cpc', 'Google', 'ad');
+
+        PageView::query()->create([
+            'tracking_session_id' => $tiktok->id,
+            'url' => $tiktok->entry_url,
+            'title' => 'سيارة أطفال',
+            'viewed_at' => $tiktok->started_at,
+        ]);
+
+        $this->order($store, $tiktok, 250);
+        $this->order($store, $google, 100);
+
+        $response = $this->getJson("/api/entry-links?from={$from}&to={$to}&per_page=25")
+            ->assertOk()
+            ->assertJsonPath('total', 2)
+            ->assertJsonPath('current_page', 1)
+            ->assertJsonPath('per_page', 25)
+            ->assertJsonPath('last_page', 1)
+            ->assertJsonPath('summary.total_visits', 3)
+            ->assertJsonPath('summary.total_orders', 2)
+            ->assertJsonPath('summary.total_sales', 350)
+            ->assertJsonPath('summary.total_unique_visitors', 3)
+            ->assertJsonPath('summary.total_buyers', 2)
+            ->assertJsonPath('summary.conversion_rate', 66.67);
+
+        $rows = collect($response->json('data'))->keyBy('entry_url');
+        $merged = $rows['https://shop.test/products/car'];
+        $separate = $rows['https://shop.test/products/car?color=red'];
+
+        $this->assertSame(2, $merged['visits']);
+        $this->assertSame(2, $merged['unique_visitors']);
+        $this->assertSame(2, $merged['buyers']);
+        $this->assertSame(2, $merged['orders']);
+        $this->assertSame(2, $merged['engaged_count']);
+        $this->assertSame(0, $merged['bounce_count']);
+        $this->assertEquals(100, $merged['conversion_rate']);
+        $this->assertEquals(350, $merged['sales']);
+        $this->assertSame('سيارة أطفال', $merged['page_title']);
+        $this->assertSame(1, $separate['visits']);
+        $this->assertSame(0, $separate['orders']);
+
+        $sources = collect($merged['sources'])->keyBy('name');
+        $this->assertSame(1, $sources['TikTok']['visits']);
+        $this->assertSame(1, $sources['TikTok']['ad_visits']);
+        $this->assertSame(0, $sources['TikTok']['organic_visits']);
+        $this->assertSame(1, $sources['TikTok']['orders']);
+        $this->assertSame(1, $sources['TikTok']['buyers']);
+        $this->assertSame(1, $sources['TikTok']['unique_visitors']);
+        $this->assertEquals(250, $sources['TikTok']['sales']);
+        $this->assertSame('ad', $sources['TikTok']['types'][0]['visit_type']);
+        $this->assertSame(1, $sources['TikTok']['types'][0]['buyers']);
+        $this->assertSame(1, $sources['Google']['orders']);
+        $this->assertEquals(100, $sources['Google']['sales']);
+        $this->assertSame('https://cdn.test/google.png', $sources['Google']['logo']);
+
+        $this->getJson('/api/entry-links?from='.$from.'&to='.$to.'&q='.urlencode('color=red'))
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.entry_url', 'https://shop.test/products/car?color=red')
+            ->assertJsonPath('suggestions.0.visits', 1);
+
+        $this->getJson('/api/campaigns?exact=1&from='.$from.'&to='.$to.'&entry_url='.urlencode('https://shop.test/products/car?utm_source=tiktok&ttclid=abc'))
+            ->assertOk()
+            ->assertJsonPath('data.0.entry_url', 'https://shop.test/products/car')
+            ->assertJsonPath('data.0.visits', 2)
+            ->assertJsonPath('data.0.orders', 2)
+            ->assertJsonPath('data.0.sales', 350);
+    }
+
+    public function test_visit_page_uses_unique_buyers_and_broader_engagement(): void
+    {
+        [$store] = $this->actingStore();
+        $from = now()->subDays(7)->toDateString();
+        $to = now()->toDateString();
+        $visitor = Visitor::factory()->create(['store_id' => $store->id]);
+
+        $home = $this->sessionFor($store, $visitor, 'https://shop.test/pages/home', 'Google', 'organic', now()->subDays(2));
+        $this->pageView($home, 1);
+        $this->event($home, 'whatsapp_click');
+
+        $quiet = $this->sessionFor($store, $visitor, 'https://shop.test/products/quiet', 'TikTok', 'ad', now()->subDay());
+        $this->pageView($quiet, 20);
+
+        $first = $this->makeSession($store, 'https://shop.test/products/car', 'Google', 'ad');
+        $first->forceFill(['started_at' => now()->subDays(3), 'last_activity_at' => now()->subDays(3)])->save();
+        $later = $this->sessionFor($store, Visitor::query()->findOrFail($first->visitor_id), 'https://shop.test/products/car', 'Google', 'organic', now()->subDay());
+        $this->order($store, $later, 80);
+        $this->order($store, $later, 20);
+
+        $this->getJson("/api/entry-links?from={$from}&to={$to}&per_page=10")
+            ->assertOk()
+            ->assertJsonPath('per_page', 10)
+            ->assertJsonPath('summary.total_unique_visitors', 2)
+            ->assertJsonPath('summary.total_buyers', 1)
+            ->assertJsonPath('summary.total_orders', 2);
+
+        $rows = collect($this->getJson("/api/entry-links?from={$from}&to={$to}&per_page=10")->json('data'))->keyBy('entry_url');
+
+        $this->assertSame(1, $rows['https://shop.test/pages/home']['visits']);
+        $this->assertSame(1, $rows['https://shop.test/pages/home']['engaged_count']);
+        $this->assertSame(0, $rows['https://shop.test/pages/home']['bounce_count']);
+        $this->assertSame(1, $rows['https://shop.test/products/quiet']['bounce_count']);
+        $this->assertSame(0, $rows['https://shop.test/products/quiet']['engaged_count']);
+
+        $car = $rows['https://shop.test/products/car'];
+        $this->assertSame(2, $car['visits']);
+        $this->assertSame(1, $car['unique_visitors']);
+        $this->assertSame(1, $car['buyers']);
+        $this->assertSame(2, $car['orders']);
+        $this->assertEquals(100, $car['sources'][0]['conversion_rate']);
+        $this->assertSame('ad', $car['sources'][0]['types'][0]['visit_type']);
+        $this->assertSame(1, $car['sources'][0]['types'][0]['unique_visitors']);
+        $this->assertSame(1, $car['sources'][0]['types'][0]['buyers']);
+        $this->assertCount(1, $car['sources'][0]['types']);
+
+        $this->getJson('/api/campaigns?from='.$from.'&to='.$to.'&entry_url='.urlencode('https://shop.test/pages/home'))
+            ->assertOk()
+            ->assertJsonPath('data.0.engaged_count', 0)
+            ->assertJsonPath('data.0.bounce_count', 1);
+    }
+
+    /**
+     * @return array{0: Store, 1: User}
+     */
+    protected function actingStore(): array
+    {
+        $user = User::factory()->create();
+        $store = Store::factory()->create();
+        $store->users()->attach($user);
+        Sanctum::actingAs($user);
+        $this->withHeader('X-Store-Id', (string) $store->id);
+
+        return [$store, $user];
+    }
+
+    protected function makeSession(Store $store, string $url, string $source, string $type): TrackingSession
+    {
+        return $this->sessionFor($store, Visitor::factory()->create(['store_id' => $store->id]), $url, $source, $type, now()->subDay());
+    }
+
+    protected function sessionFor(Store $store, Visitor $visitor, string $url, string $source, string $type, \DateTimeInterface $startedAt): TrackingSession
+    {
+        return TrackingSession::factory()->create([
+            'store_id' => $store->id,
+            'visitor_id' => $visitor->id,
+            'entry_url' => $url,
+            'source_name' => $source,
+            'visit_type' => $type,
+            'started_at' => $startedAt,
+            'last_activity_at' => $startedAt,
+        ]);
+    }
+
+    protected function pageView(TrackingSession $session, int $duration): void
+    {
+        PageView::query()->create([
+            'tracking_session_id' => $session->id,
+            'url' => $session->entry_url,
+            'viewed_at' => $session->started_at,
+            'duration_seconds' => $duration,
+        ]);
+    }
+
+    protected function event(TrackingSession $session, string $type): void
+    {
+        EventLog::query()->create([
+            'tracking_session_id' => $session->id,
+            'type' => $type,
+            'occurred_at' => $session->started_at,
+        ]);
+    }
+
+    protected function order(Store $store, TrackingSession $session, float $total): void
+    {
+        Order::query()->create([
+            'store_id' => $store->id,
+            'salla_order_id' => random_int(1000, 999999),
+            'visitor_id' => $session->visitor_id,
+            'tracking_session_id' => $session->id,
+            'first_entry_url' => $session->entry_url,
+            'total' => $total,
+            'ordered_at' => now()->subHours(12),
+        ]);
+    }
+}

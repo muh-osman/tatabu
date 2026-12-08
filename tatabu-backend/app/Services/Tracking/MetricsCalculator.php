@@ -5,11 +5,14 @@ namespace App\Services\Tracking;
 use App\Models\EventLog;
 use App\Models\Order;
 use App\Models\TrackingSession;
+use App\Models\TrafficSource;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 
 class MetricsCalculator
 {
+    public function __construct(protected EntryUrlNormalizer $urls) {}
+
     public function campaignMetrics(
         int $storeId,
         ?string $entryUrl,
@@ -86,24 +89,59 @@ class MetricsCalculator
         string $to,
         string $sortBy = 'visits',
         string $sortDir = 'desc',
-        int $limit = 20,
-        int $offset = 0,
-        int $minVisits = 0
+        int $page = 1,
+        int $perPage = 25,
+        int $minVisits = 0,
+        ?string $query = null
     ): array {
-        $rows = $this->campaignRows($storeId, null, $from, $to, $sortBy, $sortDir);
+        $rows = $this->baseRows($storeId, $from, $to, $sortBy, $sortDir);
 
         if ($minVisits > 0) {
             $rows = $rows->filter(fn (array $row) => ($row['visits'] ?? 0) > $minVisits)->values();
         }
 
+        if (filled($query)) {
+            $rows = $this->filterByQuery($rows, (string) $query);
+        }
+
         $summary = $this->weightedSummary($rows);
+        $total = $rows->count();
+        $perPage = in_array($perPage, [10, 25, 50, 100], true) ? $perPage : 10;
+        $lastPage = max(1, (int) ceil($total / $perPage));
+        $page = min(max(1, $page), $lastPage);
+        $suggestions = filled($query)
+            ? $rows->take(6)->map(fn (array $row) => [
+                'entry_url' => $row['entry_url'],
+                'visits' => $row['visits'],
+                'page_title' => $row['page_title'] ?? null,
+            ])->values()->all()
+            : [];
 
         return [
             'summary' => $summary,
-            'data' => $rows->slice($offset, $limit)->values()->all(),
-            'total' => $rows->count(),
-            'has_more' => $rows->count() > ($offset + $limit),
+            'data' => $rows->slice(($page - 1) * $perPage, $perPage)->map(fn (array $row) => $this->presentBaseRow($row))->values()->all(),
+            'total' => $total,
+            'current_page' => $page,
+            'last_page' => $lastPage,
+            'per_page' => $perPage,
+            'suggestions' => $suggestions,
         ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function findBaseLink(int $storeId, string $entryUrl, string $from, string $to): array
+    {
+        $base = $this->urls->canonical($entryUrl);
+        if ($base === '') {
+            return $this->emptyBaseRow($entryUrl);
+        }
+
+        $match = $this->baseRows($storeId, $from, $to, 'visits', 'desc')
+            ->first(fn (array $row) => $row['entry_url'] === $base);
+
+        return $match ? $this->presentBaseRow($match) : $this->emptyBaseRow($base);
     }
 
     /**
@@ -129,6 +167,404 @@ class MetricsCalculator
         $this->assignBadges($sorted);
 
         return $sorted;
+    }
+
+    /**
+     * @return Collection<int, array<string, mixed>>
+     */
+    protected function baseRows(int $storeId, string $from, string $to, string $sortBy, string $sortDir): Collection
+    {
+        $sessions = $this->baseSessionsQuery($storeId, null, $from, $to)->get();
+        $logos = TrafficSource::query()->get()->keyBy(fn (TrafficSource $source) => mb_strtolower($source->name));
+        $grouped = $sessions->groupBy(fn (TrackingSession $session) => $this->urls->canonical($session->entry_url));
+
+        $rows = $grouped->map(function (Collection $group, string $url) use ($storeId, $logos) {
+            return $this->buildBaseMetricsRow($storeId, $url, $group, $logos);
+        })->values();
+
+        $sorted = $this->sortRows($rows, $sortBy, $sortDir);
+        $this->assignBadges($sorted);
+
+        return $sorted;
+    }
+
+    /**
+     * @param  Collection<string, TrafficSource>  $logos
+     * @return array<string, mixed>
+     */
+    protected function buildBaseMetricsRow(int $storeId, string $baseUrl, Collection $sessions, Collection $logos): array
+    {
+        $row = $this->buildMetricsRow($storeId, $baseUrl, $sessions);
+        $firstByVisitor = $this->firstSessionsOnBase($storeId, $baseUrl, $sessions);
+        $attribution = $this->attributeBaseOrders($baseUrl, $sessions, $firstByVisitor);
+        $ordersBySession = $this->sameSessionOrderCounts($storeId, $sessions);
+        $orders = $attribution['count'];
+        $visits = (int) $row['visits'];
+        $engaged = $sessions->filter(function (TrackingSession $session) use ($ordersBySession) {
+            return $this->isVisitPageEngaged($session, ($ordersBySession[(int) $session->id] ?? 0) > 0);
+        })->count();
+        $bounced = max(0, $visits - $engaged);
+        $visitorIds = $sessions->pluck('visitor_id')->unique()->filter()->map(fn ($id) => (int) $id)->values();
+        $buyers = count($attribution['buyer_ids']);
+
+        $row['engaged_count'] = $engaged;
+        $row['engaged_rate'] = $this->rate($engaged, $visits);
+        $row['bounce_count'] = $bounced;
+        $row['bounce_rate'] = $this->rate($bounced, $visits);
+        $row['orders_30_days'] = $orders;
+        $row['orders'] = $orders;
+        $row['orders_30_days_rate'] = $this->rate($orders, $visits);
+        $row['unique_visitors'] = $visitorIds->count();
+        $row['buyers'] = $buyers;
+        $row['conversion_rate'] = $this->rate($buyers, $visitorIds->count());
+        $row['sales'] = $attribution['sales'];
+        $row['page_title'] = $this->dominantPageTitle($sessions);
+        $row['sources'] = $this->sourceBreakdown($sessions, $attribution['by_source'], $logos, $firstByVisitor, $ordersBySession);
+        $row['_visitor_ids'] = $visitorIds->all();
+        $row['_buyer_ids'] = $attribution['buyer_ids'];
+
+        return $row;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function emptyBaseRow(string $entryUrl): array
+    {
+        return array_merge($this->emptyMetricsRow($entryUrl), [
+            'sales' => 0,
+            'page_title' => null,
+            'unique_visitors' => 0,
+            'buyers' => 0,
+            'sources' => [],
+        ]);
+    }
+
+    /**
+     * @param  Collection<int, array<string, mixed>>  $rows
+     * @return Collection<int, array<string, mixed>>
+     */
+    protected function filterByQuery(Collection $rows, string $query): Collection
+    {
+        $needle = mb_strtolower(trim($query));
+        if ($needle === '') {
+            return $rows;
+        }
+
+        $exact = $rows->filter(fn (array $row) => mb_strtolower((string) $row['entry_url']) === $needle)->values();
+        if ($exact->isNotEmpty()) {
+            return $exact;
+        }
+
+        return $rows->filter(function (array $row) use ($needle) {
+            $url = mb_strtolower((string) $row['entry_url']);
+            $withoutScheme = (string) preg_replace('#^https?://#', '', $url);
+
+            return str_contains($url, $needle) || str_contains($withoutScheme, $needle);
+        })->values();
+    }
+
+    /**
+     * @return array<int, TrackingSession>
+     */
+    protected function firstSessionsOnBase(int $storeId, string $baseUrl, Collection $periodSessions): array
+    {
+        $visitorIds = $periodSessions->pluck('visitor_id')->unique()->filter()->values();
+        if ($visitorIds->isEmpty()) {
+            return [];
+        }
+
+        $firstByVisitor = [];
+        $history = TrackingSession::query()
+            ->where('store_id', $storeId)
+            ->whereIn('visitor_id', $visitorIds)
+            ->orderBy('started_at')
+            ->orderBy('id')
+            ->get(['id', 'visitor_id', 'entry_url', 'started_at', 'source_name', 'visit_type']);
+
+        foreach ($history as $session) {
+            if ($this->urls->canonical($session->entry_url) !== $baseUrl) {
+                continue;
+            }
+            $visitorId = (int) $session->visitor_id;
+            if (! isset($firstByVisitor[$visitorId])) {
+                $firstByVisitor[$visitorId] = $session;
+            }
+        }
+
+        return $firstByVisitor;
+    }
+
+    /**
+     * @param  array<int, TrackingSession>  $firstByVisitor
+     * @return array{count: int, sales: float, buyer_ids: list<int>, by_source: array<string, array<string, mixed>>}
+     */
+    protected function attributeBaseOrders(string $baseUrl, Collection $periodSessions, array $firstByVisitor): array
+    {
+        $empty = ['count' => 0, 'sales' => 0.0, 'buyer_ids' => [], 'by_source' => []];
+        $visitorIds = $periodSessions->pluck('visitor_id')->unique()->filter()->values();
+        if ($visitorIds->isEmpty()) {
+            return $empty;
+        }
+
+        $storeId = (int) $periodSessions->first()->store_id;
+        $matched = Order::query()
+            ->where('store_id', $storeId)
+            ->whereIn('visitor_id', $visitorIds)
+            ->whereNotNull('ordered_at')
+            ->whereNotNull('first_entry_url')
+            ->get(['id', 'visitor_id', 'ordered_at', 'total', 'first_entry_url'])
+            ->filter(function (Order $order) use ($baseUrl, $firstByVisitor) {
+                if ($this->urls->canonical($order->first_entry_url) !== $baseUrl) {
+                    return false;
+                }
+
+                $first = $firstByVisitor[(int) $order->visitor_id] ?? null;
+                if (! $first?->started_at) {
+                    return false;
+                }
+
+                $start = Carbon::parse($first->started_at);
+
+                return $order->ordered_at->betweenIncluded($start, $start->copy()->addDays(30));
+            })
+            ->values();
+
+        $bySource = [];
+        $buyerIds = [];
+        foreach ($matched as $order) {
+            $visitorId = (int) $order->visitor_id;
+            $first = $firstByVisitor[$visitorId];
+            $key = (string) ($first->source_name ?? '');
+            $type = $this->visitTypeKey($first->visit_type);
+            $bySource[$key] ??= $this->emptySourceOrders();
+            $bySource[$key]['orders']++;
+            $bySource[$key]['sales'] += (float) $order->total;
+            $bySource[$key]['buyer_ids'][$visitorId] = true;
+            $bySource[$key]['types'][$type]['orders']++;
+            $bySource[$key]['types'][$type]['sales'] += (float) $order->total;
+            $bySource[$key]['types'][$type]['buyer_ids'][$visitorId] = true;
+            $buyerIds[$visitorId] = true;
+        }
+
+        foreach ($bySource as $key => $bucket) {
+            $bySource[$key]['sales'] = round($bucket['sales'], 2);
+            $bySource[$key]['buyer_ids'] = array_map('intval', array_keys($bucket['buyer_ids']));
+            foreach ($bucket['types'] as $type => $typeBucket) {
+                $bySource[$key]['types'][$type]['sales'] = round($typeBucket['sales'], 2);
+                $bySource[$key]['types'][$type]['buyer_ids'] = array_map('intval', array_keys($typeBucket['buyer_ids']));
+            }
+        }
+
+        return [
+            'count' => $matched->count(),
+            'sales' => round((float) $matched->sum(fn (Order $order) => (float) $order->total), 2),
+            'buyer_ids' => array_map('intval', array_keys($buyerIds)),
+            'by_source' => $bySource,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function emptySourceOrders(): array
+    {
+        $type = static fn () => ['orders' => 0, 'sales' => 0.0, 'buyer_ids' => []];
+
+        return [
+            'orders' => 0,
+            'sales' => 0.0,
+            'buyer_ids' => [],
+            'types' => [
+                'ad' => $type(),
+                'organic' => $type(),
+                'unspecified' => $type(),
+            ],
+        ];
+    }
+
+    /**
+     * @return array<int, int>
+     */
+    protected function sameSessionOrderCounts(int $storeId, Collection $sessions): array
+    {
+        $sessionIds = $sessions->pluck('id')->filter()->values();
+        if ($sessionIds->isEmpty()) {
+            return [];
+        }
+
+        $counts = [];
+        Order::query()
+            ->where('store_id', $storeId)
+            ->whereIn('tracking_session_id', $sessionIds)
+            ->get(['tracking_session_id'])
+            ->each(function (Order $order) use (&$counts) {
+                $id = (int) $order->tracking_session_id;
+                $counts[$id] = ($counts[$id] ?? 0) + 1;
+            });
+
+        return $counts;
+    }
+
+    /**
+     * @param  array<string, array<string, mixed>>  $ordersBySource
+     * @param  Collection<string, TrafficSource>  $logos
+     * @param  array<int, TrackingSession>  $firstByVisitor
+     * @param  array<int, int>  $ordersBySession
+     * @return list<array<string, mixed>>
+     */
+    protected function sourceBreakdown(
+        Collection $sessions,
+        array $ordersBySource,
+        Collection $logos,
+        array $firstByVisitor,
+        array $ordersBySession
+    ): array {
+        $groups = $sessions->groupBy(fn (TrackingSession $session) => (string) ($session->source_name ?? ''));
+        $keys = $groups->keys()->merge(array_keys($ordersBySource))->unique()->values();
+
+        return $keys->map(function (string $key) use ($groups, $ordersBySource, $logos, $firstByVisitor, $ordersBySession) {
+            /** @var Collection<int, TrackingSession> $list */
+            $list = $groups->get($key, collect());
+            $visits = $list->count();
+            $ad = $list->where('visit_type', 'ad')->count();
+            $organic = $list->where('visit_type', 'organic')->count();
+            $visitorTypes = [];
+            $stayed = 0;
+            $scroll = 0;
+            $whatsapp = 0;
+            $cart = 0;
+            $checkout = 0;
+            $engaged = 0;
+            $sameSession = 0;
+
+            foreach ($list as $session) {
+                $visitorId = (int) $session->visitor_id;
+                if ($visitorId && ! isset($visitorTypes[$visitorId])) {
+                    $first = $firstByVisitor[$visitorId] ?? null;
+                    $visitorTypes[$visitorId] = $this->visitTypeKey($first?->visit_type ?? $session->visit_type);
+                }
+                if ($this->visibleDurationSeconds($session) >= 10) {
+                    $stayed++;
+                }
+                if ($session->eventLogs->contains('type', 'scroll_50')) {
+                    $scroll++;
+                }
+                if ($session->eventLogs->contains('type', 'whatsapp_click')) {
+                    $whatsapp++;
+                }
+                if ($session->eventLogs->contains('type', 'add_to_cart')) {
+                    $cart++;
+                }
+                if ($session->eventLogs->contains('type', 'checkout_reached')) {
+                    $checkout++;
+                }
+                $sessionOrders = (int) ($ordersBySession[(int) $session->id] ?? 0);
+                $sameSession += $sessionOrders;
+                if ($this->isVisitPageEngaged($session, $sessionOrders > 0)) {
+                    $engaged++;
+                }
+            }
+
+            $orders = $ordersBySource[$key] ?? $this->emptySourceOrders();
+            $buyers = count($orders['buyer_ids'] ?? []);
+            $unique = count($visitorTypes);
+            $source = $key === '' ? null : $logos->get(mb_strtolower($key));
+            $types = [];
+            foreach (['ad', 'organic', 'unspecified'] as $type) {
+                $typeVisitors = count(array_filter($visitorTypes, fn (string $value) => $value === $type));
+                $typeBuyers = count($orders['types'][$type]['buyer_ids'] ?? []);
+                $typeSales = round((float) ($orders['types'][$type]['sales'] ?? 0), 2);
+                if ($typeVisitors === 0 && $typeBuyers === 0 && $typeSales === 0.0) {
+                    continue;
+                }
+                $types[] = [
+                    'visit_type' => $type,
+                    'unique_visitors' => $typeVisitors,
+                    'buyers' => $typeBuyers,
+                    'sales' => $typeSales,
+                    'conversion_rate' => $this->rate($typeBuyers, $typeVisitors),
+                ];
+            }
+
+            return [
+                'name' => $key !== '' ? $key : null,
+                'logo' => $source?->logo,
+                'visits' => $visits,
+                'unique_visitors' => $unique,
+                'ad_visits' => $ad,
+                'organic_visits' => $organic,
+                'unspecified_visits' => max(0, $visits - $ad - $organic),
+                'buyers' => $buyers,
+                'orders' => (int) ($orders['orders'] ?? 0),
+                'sales' => round((float) ($orders['sales'] ?? 0), 2),
+                'conversion_rate' => $this->rate($buyers, $unique),
+                'stayed_10s' => $stayed,
+                'scroll_50' => $scroll,
+                'whatsapp_clicks' => $whatsapp,
+                'add_to_cart' => $cart,
+                'checkout_reached' => $checkout,
+                'orders_same_session' => $sameSession,
+                'engaged_count' => $engaged,
+                'orders_30_days' => (int) ($orders['orders'] ?? 0),
+                'types' => $types,
+            ];
+        })->sortBy([
+            ['visits', 'desc'],
+            ['name', 'asc'],
+        ])->values()->all();
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     * @return array<string, mixed>
+     */
+    protected function presentBaseRow(array $row): array
+    {
+        unset($row['_visitor_ids'], $row['_buyer_ids']);
+
+        return $row;
+    }
+
+    protected function visitTypeKey(?string $type): string
+    {
+        return in_array($type, ['ad', 'organic'], true) ? $type : 'unspecified';
+    }
+
+    protected function isVisitPageEngaged(TrackingSession $session, bool $purchasedSameSession): bool
+    {
+        if ($purchasedSameSession) {
+            return true;
+        }
+
+        if ($session->eventLogs->contains('type', 'whatsapp_click') || $session->eventLogs->contains('type', 'add_to_cart')) {
+            return true;
+        }
+
+        return $this->visibleDurationSeconds($session) >= 10
+            && $session->eventLogs->contains('type', 'scroll_50');
+    }
+
+    protected function dominantPageTitle(Collection $sessions): ?string
+    {
+        $titles = $sessions->map(function (TrackingSession $session) {
+            $title = $session->pageViews->sortBy('viewed_at')->first()?->title;
+
+            return is_string($title) ? trim($title) : '';
+        })->filter(fn (string $title) => $title !== '');
+
+        if ($titles->isEmpty()) {
+            return null;
+        }
+
+        $counts = $titles->countBy();
+        $max = $counts->max();
+
+        return $counts
+            ->filter(fn (int $count) => $count === $max)
+            ->keys()
+            ->sort()
+            ->first();
     }
 
     protected function baseSessionsQuery(int $storeId, ?string $entryUrl, string $from, string $to, bool $exact = false)
@@ -307,7 +743,7 @@ class MetricsCalculator
 
     protected function sortRows(Collection $rows, string $sortBy, string $sortDir): Collection
     {
-        $allowed = ['visits', 'last_visit_at', 'orders', 'conversion_rate', 'orders_30_days', 'engaged_rate'];
+        $allowed = ['visits', 'last_visit_at', 'orders', 'conversion_rate', 'orders_30_days', 'engaged_rate', 'sales'];
         if (! in_array($sortBy, $allowed, true)) {
             $sortBy = 'visits';
         }
@@ -350,12 +786,26 @@ class MetricsCalculator
         $checkout = (int) $rows->sum('checkout_reached');
         $sameSession = (int) $rows->sum('orders_same_session');
         $orders30 = (int) $rows->sum('orders_30_days');
+        $visitorIds = [];
+        $buyerIds = [];
+        foreach ($rows as $row) {
+            foreach ($row['_visitor_ids'] ?? [] as $id) {
+                $visitorIds[(int) $id] = true;
+            }
+            foreach ($row['_buyer_ids'] ?? [] as $id) {
+                $buyerIds[(int) $id] = true;
+            }
+        }
+        $uniqueVisitors = count($visitorIds);
+        $buyers = count($buyerIds);
 
         $engagedRate = $this->rate($engaged, $visits);
 
         return [
             'link_count' => $rows->count(),
             'total_visits' => $visits,
+            'total_unique_visitors' => $uniqueVisitors,
+            'total_buyers' => $buyers,
             'total_add_to_cart' => $addToCart,
             'total_orders' => $orders,
             'total_bounce' => $bounced,
@@ -374,8 +824,9 @@ class MetricsCalculator
             'add_to_cart_rate' => $this->rate($addToCart, $visits),
             'checkout_rate' => $this->rate($checkout, $visits),
             'orders_same_session_rate' => $this->rate($sameSession, $visits),
-            'conversion_rate' => $this->rate($orders, $visits),
+            'conversion_rate' => $this->rate($buyers, $uniqueVisitors),
             'avg_engagement_rate' => $engagedRate,
+            'total_sales' => round((float) $rows->sum('sales'), 2),
         ];
     }
 

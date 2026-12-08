@@ -240,9 +240,13 @@ export function formatCurrency(value?: number | string | null) {
   }).format(Number(value))
 }
 
-export function formatPercent(value?: number | null) {
-  if (value == null) return '—'
-  return `${formatNumber(value)}%`
+export function formatPercent(value?: number | null, digits?: number) {
+  if (value == null || Number.isNaN(value)) return '—'
+  if (digits == null) return `${formatNumber(value)}%`
+  return `${new Intl.NumberFormat(LATIN_AR, {
+    maximumFractionDigits: digits,
+    minimumFractionDigits: 0,
+  }).format(value)}%`
 }
 
 export function displayUrl(url?: string | null) {

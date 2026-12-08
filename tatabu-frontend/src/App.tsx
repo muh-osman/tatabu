@@ -3,7 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { AppLayout } from '@/components/layout/AppLayout'
 import { AdminRulesPage } from '@/pages/AdminRulesPage'
 import { AdminVisitsPage } from '@/pages/AdminVisitsPage'
-import { CampaignPerformancePage, CampaignReportPage } from '@/pages/CampaignPerformancePage'
+import { CampaignReportPage } from '@/pages/CampaignPerformancePage'
 import { ComingSoonPage, PlatformComingSoonPage } from '@/pages/ComingSoonPage'
 import { CustomerJourneyDetailPage, CustomerJourneyPage } from '@/pages/CustomerJourneyPage'
 import { EntryLinksPage } from '@/pages/EntryLinksPage'
@@ -58,12 +58,12 @@ export default function App() {
       >
         <Route path="orders" element={<NeedStoreGate platform="salla"><CustomerJourneyPage /></NeedStoreGate>} />
         <Route path="orders/:orderId" element={<NeedStoreGate platform="salla"><CustomerJourneyDetailPage /></NeedStoreGate>} />
-        <Route path="campaigns" element={<NeedStoreGate platform="salla"><CampaignPerformancePage /></NeedStoreGate>} />
+        <Route path="campaigns" element={<Navigate to="/entry-links" replace />} />
         <Route path="campaigns/report" element={<NeedStoreGate platform="salla"><CampaignReportPage /></NeedStoreGate>} />
         <Route path="entry-links" element={<NeedStoreGate platform="salla"><EntryLinksPage /></NeedStoreGate>} />
         <Route path="zid/orders" element={<NeedStoreGate platform="zid"><CustomerJourneyPage /></NeedStoreGate>} />
         <Route path="zid/orders/:orderId" element={<NeedStoreGate platform="zid"><CustomerJourneyDetailPage /></NeedStoreGate>} />
-        <Route path="zid/campaigns" element={<NeedStoreGate platform="zid"><CampaignPerformancePage /></NeedStoreGate>} />
+        <Route path="zid/campaigns" element={<Navigate to="/zid/entry-links" replace />} />
         <Route path="zid/campaigns/report" element={<NeedStoreGate platform="zid"><CampaignReportPage /></NeedStoreGate>} />
         <Route path="zid/entry-links" element={<NeedStoreGate platform="zid"><EntryLinksPage /></NeedStoreGate>} />
         <Route path="zid/products" element={<NeedStoreGate platform="zid"><ProductsPage /></NeedStoreGate>} />

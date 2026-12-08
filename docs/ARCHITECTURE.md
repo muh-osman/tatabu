@@ -54,7 +54,7 @@ webhook طلبات ومنتجات                    ├─ orders + ربط ال
 الجلسة فترة نشاط. حد الصمت **30 دقيقة** في المتصفح وفي الخادم (`SessionResolver::SESSION_TIMEOUT_MINUTES`).
 
 - `session_id` رقم UUID يُحفظ في `localStorage` تحت `_tatabu_sid`.
-- `entry_url` هو أول عنوان في الجلسة بعد تطبيع الرابط. هذا هو مفتاح تجميع الحملات والروابط.
+- `entry_url` هو أول عنوان في الجلسة بعد تطبيع الرابط. صفحة الزيارات وتقرير الرابط يجمّعان عبر `EntryUrlNormalizer` بعد حذف معلمات التتبع. حملات TikTok تبقى على الرابط الخام، وعلى تعريف التفاعل الأضيق في [DECISIONS.md](DECISIONS.md) (D10). صفحة الزيارات تستبدل على صف الرابط الأساسي الزوار الفريدين والمشترين والتفاعل الأوسع (D24).
 - عند تجاوز 30 دقيقة يُغلق السجل القائم بـ `ended_at = last_activity_at` وتُفتح جلسة جديدة.
 - `session_end` من المتصفح يسجّل توقف النشاط ومدة الصفحة المفتوحة. لا يُنهي الجلسة وحده.
 
@@ -66,7 +66,7 @@ webhook طلبات ومنتجات                    ├─ orders + ربط ال
 
 | النوع | متى |
 |---|---|
-| `page_view` | تحميل أو انتقال صفحة. قد يحمل `lcp_ms` لأول عرض |
+| `page_view` | تحميل أو انتقال صفحة. قد يحمل `lcp_ms` لأول عرض، و`title` من `document.title` ويُحفظ في `page_views.title` |
 | `scroll_50` | تمرير 50٪ من الصفحة. مرة واحدة لكل نوع في الصفحة الحالية |
 | `whatsapp_click` | نقرة رابط واتساب |
 | `add_to_cart` | نقرة إضافة للسلة، أو حدث زد `addToCart` |
@@ -181,7 +181,8 @@ tiktok_connections على users
 | `app/Services/Tracking/TrafficClassifier.php` | مصدر الزيارة ونوعها |
 | `app/Services/Tracking/OrderSessionLinker.php` | ربط الطلب |
 | `app/Services/Tracking/JourneyAttribution.php` | ملخص الرحلة |
-| `app/Services/Tracking/MetricsCalculator.php` | أرقام الروابط والحملات |
+| `app/Services/Tracking/EntryUrlNormalizer.php` | الرابط الأساسي بعد حذف معلمات التتبع |
+| `app/Services/Tracking/MetricsCalculator.php` | أرقام الروابط. صف الزيارات يضيف الزوار والمشترين؛ صف TikTok يبقى على الرابط الخام |
 | `app/Services/Zid/ZidProductPerformance.php` | أرقام منتجات زد |
 | `tatabu-frontend/src/App.tsx` | مسارات اللوحة |
 | `tatabu-frontend/src/lib/api.ts` | عميل الواجهة |

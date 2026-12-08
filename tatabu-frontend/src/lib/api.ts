@@ -62,8 +62,50 @@ export type JourneySession = {
   events: SessionEvent[]
 }
 
+export type VisitSourceType = {
+  visit_type: 'ad' | 'organic' | 'unspecified'
+  unique_visitors: number
+  buyers: number
+  sales: number
+  conversion_rate: number
+}
+
+export type VisitSource = {
+  name: string | null
+  logo?: string | null
+  visits: number
+  unique_visitors?: number
+  buyers?: number
+  ad_visits: number
+  organic_visits: number
+  unspecified_visits: number
+  orders: number
+  sales: number
+  conversion_rate: number
+  stayed_10s?: number
+  scroll_50?: number
+  whatsapp_clicks?: number
+  add_to_cart?: number
+  checkout_reached?: number
+  orders_same_session?: number
+  engaged_count?: number
+  orders_30_days?: number
+  types?: VisitSourceType[]
+}
+
+export type EntryLinkSuggestion = {
+  entry_url: string
+  visits: number
+  page_title?: string | null
+}
+
 export type CampaignRow = {
   entry_url: string
+  page_title?: string | null
+  sales?: number
+  sources?: VisitSource[]
+  unique_visitors?: number
+  buyers?: number
   visits: number
   lcp_p75: number | null
   lcp_rating: 'good' | 'needs_improvement' | 'poor' | null
@@ -181,6 +223,8 @@ export type TrafficVisitStats = {
 export type EntryLinksSummary = {
   link_count: number
   total_visits: number
+  total_unique_visitors?: number
+  total_buyers?: number
   total_add_to_cart: number
   total_orders: number
   total_bounce: number
@@ -201,6 +245,7 @@ export type EntryLinksSummary = {
   orders_same_session_rate: number
   conversion_rate: number
   avg_engagement_rate: number
+  total_sales?: number
 }
 
 function getToken() {
@@ -308,7 +353,10 @@ export const api = {
       summary: EntryLinksSummary
       data: CampaignRow[]
       total: number
-      has_more: boolean
+      current_page: number
+      last_page: number
+      per_page: number
+      suggestions: EntryLinkSuggestion[]
     }>(`/entry-links?${query}`)
   },
 

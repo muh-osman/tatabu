@@ -144,6 +144,19 @@ class DashboardController extends Controller
             ? ($validated['entry_url'] ?? null)
             : ($validated['q'] ?? $validated['entry_url'] ?? null);
 
+        if ($exact && filled($filter)) {
+            return response()->json([
+                'data' => [$this->metrics->findBaseLink(
+                    $store->id,
+                    $filter,
+                    $validated['from'],
+                    $validated['to']
+                )],
+                'total' => 1,
+                'has_more' => false,
+            ]);
+        }
+
         $result = $this->metrics->campaignMetrics(
             $store->id,
             $filter,
@@ -166,11 +179,12 @@ class DashboardController extends Controller
         $validated = $request->validate([
             'from' => ['required', 'date'],
             'to' => ['required', 'date', 'after_or_equal:from'],
-            'sort_by' => ['nullable', 'in:visits,last_visit_at,orders,conversion_rate,engaged_rate'],
+            'sort_by' => ['nullable', 'in:visits,last_visit_at,orders,conversion_rate,engaged_rate,sales'],
             'sort_dir' => ['nullable', 'in:asc,desc'],
-            'limit' => ['nullable', 'integer', 'min:1', 'max:100'],
-            'offset' => ['nullable', 'integer', 'min:0'],
+            'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', 'in:10,25,50,100'],
             'min_visits' => ['nullable', 'integer', 'min:0'],
+            'q' => ['nullable', 'string', 'max:2000'],
         ]);
 
         $result = $this->metrics->entryLinks(
@@ -179,9 +193,10 @@ class DashboardController extends Controller
             $validated['to'],
             $validated['sort_by'] ?? 'visits',
             $validated['sort_dir'] ?? 'desc',
-            $validated['limit'] ?? 20,
-            $validated['offset'] ?? 0,
-            $validated['min_visits'] ?? 0
+            $validated['page'] ?? 1,
+            $validated['per_page'] ?? 10,
+            $validated['min_visits'] ?? 0,
+            $validated['q'] ?? null
         );
 
         return response()->json($result);

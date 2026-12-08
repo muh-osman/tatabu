@@ -27,6 +27,7 @@ class CollectApiTest extends TestCase
             'store_id' => $store->salla_store_id,
             'visitor_id' => $visitorId,
             'url' => 'https://demo.salla.sa/?utm_source=test',
+            'title' => 'صفحة التجربة',
             'type' => 'page_view',
         ]);
 
@@ -44,6 +45,7 @@ class CollectApiTest extends TestCase
 
         $this->assertDatabaseHas('page_views', [
             'url' => 'https://demo.salla.sa/?utm_source=test',
+            'title' => 'صفحة التجربة',
         ]);
     }
 

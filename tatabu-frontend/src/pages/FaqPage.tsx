@@ -20,8 +20,8 @@ const faqsAr: { q: string; a: string }[] = [
     a: 'لكل طلب مربوط بزائر ترى مصدر أول زيارة وآخر زيارة، عدد الجلسات، الصفحات التي فتحت، مدة الرحلة، والأحداث مثل التمرير والسلة والدفع والشراء، مع صفحة الشكر عند توفرها.',
   },
   {
-    q: 'ما الفرق بين أداء الروابط والزيارات؟',
-    a: 'أداء الروابط يركّز على تقرير صفحة هبوط واحدة (قمع التحويل والمقاييس). صفحة الزيارات تقارن روابط الدخول مع بعضها لمعرفة الأعلى زيارة وتحويلاً.',
+    q: 'ماذا تعرض صفحة الزيارات؟',
+    a: 'تقارن صفحات الدخول بعد دمج الروابط التي تختلف فقط في معلمات التتبع مثل UTM ومعرّف النقرة. من كل صف يمكن فتح مصادر الزيارات أو تحليل سلوك الزيارات.',
   },
   {
     q: 'كيف تُربط الطلبات بالزيارات؟',
@@ -73,6 +73,10 @@ const faqsEn: { q: string; a: string }[] = [
   {
     q: 'What does the customer journey show?',
     a: 'For each attributed order: first and last entry URLs, session count, pages viewed, journey length, and events such as scroll, cart, checkout, and purchase.',
+  },
+  {
+    q: 'What does the visits page show?',
+    a: 'It compares entry pages after merging URLs that differ only by tracking parameters such as UTM and click IDs. Each row can open visit sources or visit behavior.',
   },
   {
     q: 'How are orders linked to visits?',

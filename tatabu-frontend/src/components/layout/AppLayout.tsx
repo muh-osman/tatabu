@@ -77,8 +77,7 @@ export function AppLayout() {
   const sallaLinks: NavItem[] = useMemo(
     () => [
       { to: '/orders', label: t.customerJourney, icon: Route, prefixMatch: true },
-      { to: '/campaigns', label: t.linkPerformance, icon: Megaphone, prefixMatch: true },
-      { to: '/entry-links', label: t.visits, icon: Link2 },
+      { to: '/entry-links', label: t.visits, icon: Link2, extraActivePrefixes: ['/campaigns/report'] },
       { to: '/ad-campaigns', label: t.adCampaigns, icon: Megaphone, comingSoon: true },
       { to: '/offline-sales', label: t.offlineSales, icon: StoreIcon, comingSoon: true },
       { to: '/products', label: t.productPerformance, icon: ShoppingBag, comingSoon: true },
@@ -90,8 +89,7 @@ export function AppLayout() {
   const zidLinks: NavItem[] = useMemo(
     () => [
       { to: '/zid/orders', label: t.customerJourney, icon: Route, prefixMatch: true },
-      { to: '/zid/campaigns', label: t.linkPerformance, icon: Megaphone, prefixMatch: true },
-      { to: '/zid/entry-links', label: t.visits, icon: Link2 },
+      { to: '/zid/entry-links', label: t.visits, icon: Link2, extraActivePrefixes: ['/zid/campaigns/report'] },
       { to: '/zid/products', label: t.productPerformance, icon: ShoppingBag },
     ],
     [t],
