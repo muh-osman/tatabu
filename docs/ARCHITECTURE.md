@@ -69,10 +69,10 @@ webhook طلبات ومنتجات                    ├─ orders + ربط ال
 | `page_view` | تحميل أو انتقال صفحة. قد يحمل `lcp_ms` لأول عرض، و`title` من `document.title` ويُحفظ في `page_views.title` |
 | `scroll_50` | تمرير 50٪ من الصفحة. مرة واحدة لكل نوع في الصفحة الحالية |
 | `whatsapp_click` | نقرة رابط واتساب |
-| `add_to_cart` | نقرة إضافة للسلة، أو حدث زد `addToCart` |
+| `add_to_cart` | نقرة إضافة للسلة، أو حدث سلة `item.added`، أو حدث زد `addToCart` |
 | `checkout_reached` | مسار checkout أو cart أو payment، أو حدث زد `startCheckout` |
 | `purchase` | صفحة شكر أو حدث زد `purchase`، مع معرّف الطلب أو رمزه إن وُجد |
-| `product_view` | صفحة منتج زد أو حدث `productView` |
+| `product_view` | صفحة منتج سلة أو زد، أو حدث سلة `product::viewed`، أو حدث زد `productView` |
 | `session_end` | إخفاء التبويب أو مغادرته |
 
 أحداث `scroll_50` و`whatsapp_click` و`add_to_cart` و`checkout_reached` لا تتكرر داخل الجلسة نفسها في الخادم. `purchase` يمكن أن يُسجَّل أكثر من مرة لأن الربط يختار جلسة التصفح الأغنى.
@@ -89,9 +89,9 @@ LCP يُؤجَّل حتى 8 ثوانٍ أو حتى تصل القيمة، ثم ت
 - `utm_source` و`utm_medium`
 - نطاق المُحيل إذا كان خارج المتجر
 
-ترتيب مصدر الزيارة: رابط تتبع نشط يطابق `tt`، ثم معرّف النقر، ثم `utm_source`، ثم المُحيل. عند مطابقة الرابط يُحفظ ناتج القواعد في `original_source_*` والمصدر الظاهر يصبح «رابط تتبع».
+ترتيب مصدر الزيارة: رابط تتبع نشط يطابق `tt` أو `ttid`، ثم معرّف النقر، ثم `utm_source`، ثم المُحيل. عند مطابقة الرابط يُحفظ ناتج القواعد في `original_source_*` والمصدر الظاهر يصبح «رابط تتبع».
 
-ترتيب نوع الزيارة: معرّف النقر، ثم `utm_medium`. الناتج `ad` أو `organic` أو `unspecified`. معامل `tt` لا يغيّر النوع.
+ترتيب نوع الزيارة: معرّف النقر، ثم `utm_medium`. الناتج `ad` أو `organic` أو `unspecified`. معامل `tt`/`ttid` لا يغيّر النوع.
 
 القواعد الابتدائية في `TrafficCatalog`: Google وTikTok وSnapchat وMeta وغيرها. المدير يضيف مصادر وقواعد من `/admin/rules` دون نشر كود. الشعارات تُعرض في لوحة الإدارة.
 

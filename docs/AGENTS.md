@@ -29,7 +29,7 @@
 - لا تضف إنفاق Google أو Meta أو Snapchat كأرقام حقيقية. صفحاتها «قريباً».
 - لا تشغّل `migrate:fresh` أو `db:seed` على قاعدة فيها متاجر حقيقية.
 - لا تضع أسراراً في Git: `.env`، مفاتيح سلة، زد، TikTok، `APP_KEY`، كلمات قواعد البيانات. `.env.example` أسماء فارغة.
-- لا ترفع `node_modules` ولا `vendor` ولا `dist`.
+- لا ترفع `node_modules` ولا `vendor` ولا `dist`. سكربت `deploy-hostinger.sh` محلي ومتجاهل (بيانات السيرفر).
 
 ## أين يُوضع المنطق
 
