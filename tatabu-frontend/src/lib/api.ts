@@ -53,6 +53,9 @@ export type JourneySession = {
   session_id: string
   session_number?: number
   entry_url: string
+  page_title?: string | null
+  product_image_url?: string | null
+  is_product?: boolean
   started_at: string
   ended_at?: string
   duration_seconds: number
@@ -68,6 +71,24 @@ export type VisitSourceType = {
   buyers: number
   sales: number
   conversion_rate: number
+}
+
+export type VisitSourceLink = {
+  entry_url: string
+  name?: string | null
+  visit_type: 'ad' | 'organic' | 'unspecified'
+  unique_visitors: number
+  buyers: number
+  sales: number
+  visits: number
+  stayed_10s?: number
+  scroll_50?: number
+  whatsapp_clicks?: number
+  add_to_cart?: number
+  checkout_reached?: number
+  orders_same_session?: number
+  orders_30_days?: number
+  engaged_count?: number
 }
 
 export type VisitSource = {
@@ -91,17 +112,42 @@ export type VisitSource = {
   engaged_count?: number
   orders_30_days?: number
   types?: VisitSourceType[]
+  links?: VisitSourceLink[]
+}
+
+export type TrackingLinksSummary = {
+  link_count: number
+  unique_visitors: number
+  buyers: number
+  sales: number
+}
+
+export type TrackingLinkRow = {
+  id: number
+  code: string
+  name: string
+  destination_url: string
+  url: string
+  status: 'active' | 'archived'
+  created_at?: string | null
+  unique_visitors?: number
+  buyers?: number
+  sales?: number
+  conversion_rate?: number | null
 }
 
 export type EntryLinkSuggestion = {
   entry_url: string
   visits: number
   page_title?: string | null
+  product_name?: string | null
 }
 
 export type CampaignRow = {
   entry_url: string
   page_title?: string | null
+  product_name?: string | null
+  image_url?: string | null
   sales?: number
   sources?: VisitSource[]
   unique_visitors?: number
@@ -130,6 +176,7 @@ export type CampaignRow = {
   orders: number
   conversion_rate: number
   last_visit_at?: string
+  last_purchase_at?: string | null
   badge?: 'best_seller' | 'top_conversion' | null
 }
 
@@ -163,21 +210,123 @@ export type TikTokStatus = {
   advertisers: { id: string; name: string }[]
 }
 
+export type ProductInsightRules = {
+  interest: number
+  interestDays: number
+  low: number
+  dead: number
+  noview: number
+  changeDays: number
+  growth: number
+  decline: number
+  minQty: number
+  minVisits: number
+  visitGrowth: number
+  visitDecline: number
+  behaviorDays: number
+  noSales: number
+  noCart: number
+  cart: number
+  highConv: number
+  highMin: number
+  smallMin: number
+  smallMax: number
+  lowConv: number
+  lowMin: number
+  cartRate: number
+  cartConv: number
+  bounce: number
+  bounceMin: number
+}
+
 export type ProductPerformanceRow = {
   id: number
   external_product_id: string
-  name?: string | null
-  sku?: string | null
-  price: string
-  currency?: string | null
-  image_url?: string | null
-  url?: string | null
+  name: string | null
+  sku: string | null
+  price: number
+  currency: string | null
+  image_url: string | null
+  url: string | null
   status: string
-  views: number
-  interactions: number
+  published: boolean
+  category_name: string | null
+  inventory_quantity: number | null
+  inventory_infinite: boolean
+  cost: number | null
+  has_description: boolean
+  has_image: boolean
+  has_title: boolean
+  unique_visitors: number
+  visits: number
   add_to_cart: number
-  purchases: number
-  top_source?: { entry_url: string; count: number } | null
+  add_to_cart_rate: number | null
+  buyers: number
+  quantity_sold: number
+  sales: number
+  conversion_rate: number | null
+  revenue_per_visitor: number | null
+  bounce_rate: number | null
+  engaged_rate: number | null
+  last_view_at: string | null
+  last_purchase_at: string | null
+  sold_window: number
+  trend: number | null
+  prior_quantity: number
+  recent_quantity: number
+  cost_value: number | null
+  retail_value: number | null
+  cover_days: number | null
+  matches: string[]
+}
+
+export type ProductChartPoint = {
+  date: string
+  quantity_sold: number
+  sales: number
+  unique_visitors: number
+  add_to_cart: number
+  buyers: number
+  conversion_rate: number | null
+  bounce_rate: number | null
+}
+
+export type ProductSourceRow = {
+  source: string | null
+  unique_visitors: number
+  visits: number
+  buyers: number
+  conversion_rate: number | null
+  sales: number
+  children: Array<{
+    name: string
+    unique_visitors: number
+    visits: number
+    buyers: number
+    conversion_rate: number | null
+    sales: number
+  }>
+}
+
+export type ProductBehavior = {
+  bounce_rate: number | null
+  engaged_rate: number | null
+  steps: Array<{ key: string; count: number; rate: number | null }>
+}
+
+export type ProductReport = {
+  product: ProductPerformanceRow
+  chart: ProductChartPoint[]
+  sources: ProductSourceRow[]
+  behavior: ProductBehavior
+}
+
+export type ProductListResponse = {
+  data: ProductPerformanceRow[]
+  rules: ProductInsightRules
+  from: string
+  to: string
+  sold_days: number
 }
 
 export type TrafficSource = {
@@ -201,11 +350,14 @@ export type TrafficVisit = {
   store_name: string | null
   url: string
   click_ids: string[]
+  tracking_code?: string | null
+  tracking_name?: string | null
   utm_source: string | null
   utm_medium: string | null
   referrer_host: string | null
   source_method: string | null
   source_name: string | null
+  original_source_name?: string | null
   visit_type_method: string | null
   visit_type: 'ad' | 'organic' | 'unspecified'
   started_at: string | null
@@ -218,6 +370,118 @@ export type TrafficVisitStats = {
   ad: number
   organic: number
   unspecified: number
+}
+
+export type BillingAccountStatus = 'active' | 'pending' | 'suspended'
+export type BillingSubscriptionStatus = 'active' | 'trial' | 'expired' | 'pending_link' | 'none'
+export type BillingConnection = 'connected' | 'disconnected' | 'review'
+export type BillingPlatform = 'salla' | 'zid'
+
+export type AdminPlan = {
+  id: number
+  slug: string
+  name: string
+  price: number
+  duration_days: number
+  store_limit: number | null
+  features: string
+  enabled: boolean
+  subscribers_count: number
+}
+
+export type AdminSubscriber = {
+  id: number
+  name: string
+  email: string
+  phone: string | null
+  store_name: string | null
+  platforms: BillingPlatform[]
+  plan_id: number | null
+  plan_name: string | null
+  plan_slug: string | null
+  plan_duration_days: number | null
+  price: number
+  account_status: BillingAccountStatus
+  subscription_status: BillingSubscriptionStatus
+  created_at: string | null
+  starts_on: string | null
+  ends_on: string | null
+  days_remaining: number | null
+  last_login_at: string | null
+  last_tracking_at: string | null
+  stores_count: number
+  store_limit: number | null
+  has_subscription: boolean
+  ads: string[]
+  connection: BillingConnection
+  pending_trial: boolean
+  admin_note: string
+}
+
+export type AdminPayment = {
+  id: number
+  user_id: number
+  user_name: string
+  amount: number
+  paid_on: string
+  method: 'bank' | 'card' | 'other'
+  reference: string | null
+}
+
+export type AdminAuditEntry = {
+  id: number
+  created_at: string | null
+  actor_name: string
+  subject_id: number | null
+  subject_name: string | null
+  action: string
+}
+
+export type AdminSubscriberStore = {
+  id: number
+  name: string | null
+  platform: BillingPlatform
+  status: 'connected' | 'disconnected'
+}
+
+export type AdminSubscriberDetail = AdminSubscriber & {
+  stores: AdminSubscriberStore[]
+  ad_accounts: { name: string; status: 'connected' | 'disconnected' }[]
+  payments: AdminPayment[]
+  audit: AdminAuditEntry[]
+}
+
+export type SubscriberStats = {
+  total: number
+  active: number
+  trial: number
+  expired: number
+  ending_soon: number
+  estimated_monthly: number
+}
+
+export type SubscriberInput = {
+  name: string
+  email: string
+  phone: string | null
+  plan_id: number | null
+  price: number
+  starts_on: string | null
+  ends_on: string | null
+  store_limit: number | null
+  pending_trial: boolean
+  account_status: BillingAccountStatus
+  note: string
+  invite?: boolean
+}
+
+export type PlanInput = {
+  name: string
+  price: number
+  duration_days: number
+  store_limit: number | null
+  features: string
+  enabled: boolean
 }
 
 export type EntryLinksSummary = {
@@ -333,7 +597,7 @@ export const api = {
   },
 
   orderJourney(orderId: number) {
-    return request<{ order: Order; sessions: JourneySession[] }>(`/orders/${orderId}/journey`)
+    return request<{ order: Order; sessions: JourneySession[]; store_logo_url?: string | null }>(`/orders/${orderId}/journey`)
   },
 
   campaigns(params: Record<string, string | number>) {
@@ -343,6 +607,42 @@ export const api = {
     return request<{ data: CampaignRow[]; total: number; has_more: boolean }>(
       `/campaigns?${query}`
     )
+  },
+
+  trackingLinks(params: Record<string, string | number>) {
+    const query = new URLSearchParams(
+      Object.entries(params).map(([k, v]) => [k, String(v)])
+    )
+    return request<{ summary: TrackingLinksSummary; data: TrackingLinkRow[] }>(`/tracking-links?${query}`)
+  },
+
+  createTrackingLink(body: { name: string; destination_url: string }) {
+    return request<{ data: TrackingLinkRow }>('/tracking-links', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  },
+
+  updateTrackingLink(id: number, name: string) {
+    return request<{ data: TrackingLinkRow }>(`/tracking-links/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    })
+  },
+
+  archiveTrackingLink(id: number) {
+    return request<{ data: TrackingLinkRow }>(`/tracking-links/${id}/archive`, { method: 'POST' })
+  },
+
+  restoreTrackingLink(id: number) {
+    return request<{ data: TrackingLinkRow }>(`/tracking-links/${id}/restore`, { method: 'POST' })
+  },
+
+  trackingLinkBehavior(id: number, params: { from: string; to: string }) {
+    const query = new URLSearchParams(params)
+    return request<{ data: CampaignRow }>(`/tracking-links/${id}/behavior?${query}`)
   },
 
   entryLinks(params: Record<string, string | number>) {
@@ -488,8 +788,24 @@ export const api = {
     })
   },
 
-  products() {
-    return request<{ data: ProductPerformanceRow[] }>('/products')
+  products(params: { from: string; to: string; sold_days?: number }) {
+    const query = new URLSearchParams(
+      Object.entries(params).filter((entry) => entry[1] != null).map(([key, value]) => [key, String(value)])
+    )
+    return request<ProductListResponse>(`/products?${query}`)
+  },
+
+  productReport(id: number, params: { from: string; to: string }) {
+    const query = new URLSearchParams({ from: params.from, to: params.to })
+    return request<{ data: ProductReport }>(`/products/${id}?${query}`)
+  },
+
+  updateProductInsightRules(rules: ProductInsightRules) {
+    return request<{ rules: ProductInsightRules }>('/product-insight-rules', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(rules),
+    })
   },
 
   adminSources() {
@@ -522,6 +838,140 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     })
+  },
+
+  adminSubscribers(params: {
+    q?: string
+    status?: string
+    platform?: string
+    account?: string
+    sort?: string
+    page?: number
+    per_page?: number
+  } = {}) {
+    const query = new URLSearchParams()
+    if (params.q) query.set('q', params.q)
+    if (params.status) query.set('status', params.status)
+    if (params.platform) query.set('platform', params.platform)
+    if (params.account) query.set('account', params.account)
+    if (params.sort) query.set('sort', params.sort)
+    query.set('page', String(params.page ?? 1))
+    query.set('per_page', String(params.per_page ?? 10))
+    return request<{
+      stats: SubscriberStats
+      data: AdminSubscriber[]
+      current_page: number
+      last_page: number
+      total: number
+      per_page: number
+    }>(`/admin/subscribers?${query}`)
+  },
+
+  adminSubscriber(id: number) {
+    return request<{ data: AdminSubscriberDetail }>(`/admin/subscribers/${id}`)
+  },
+
+  createAdminSubscriber(payload: SubscriberInput) {
+    return request<{ data: AdminSubscriberDetail }>('/admin/subscribers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  updateAdminSubscriber(id: number, payload: SubscriberInput) {
+    return request<{ data: AdminSubscriberDetail }>(`/admin/subscribers/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  suspendAdminSubscriber(id: number) {
+    return request<{ data: AdminSubscriberDetail }>(`/admin/subscribers/${id}/suspend`, { method: 'POST' })
+  },
+
+  extendAdminSubscriber(id: number, days: number) {
+    return request<{ data: AdminSubscriberDetail }>(`/admin/subscribers/${id}/extend`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ days }),
+    })
+  },
+
+  setAdminSubscriberPrice(id: number, price: number) {
+    return request<{ data: AdminSubscriberDetail }>(`/admin/subscribers/${id}/price`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ price }),
+    })
+  },
+
+  saveAdminSubscriberNote(id: number, note: string) {
+    return request<{ data: AdminSubscriberDetail }>(`/admin/subscribers/${id}/note`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note }),
+    })
+  },
+
+  inviteAdminSubscriber(id: number) {
+    return request<{ ok: boolean }>(`/admin/subscribers/${id}/invite`, { method: 'POST' })
+  },
+
+  noteAdminSubscriberLink(id: number, payload: { kind: 'store' | 'ad'; name: string }) {
+    return request<{ ok: boolean }>(`/admin/subscribers/${id}/link-note`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  adminPlans() {
+    return request<{ data: AdminPlan[] }>('/admin/plans')
+  },
+
+  createAdminPlan(payload: PlanInput) {
+    return request<{ data: AdminPlan }>('/admin/plans', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  updateAdminPlan(id: number, payload: PlanInput) {
+    return request<{ data: AdminPlan }>(`/admin/plans/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  adminPayments() {
+    return request<{
+      stats: { total_amount: number; count: number; ending_soon: number }
+      subscriptions: AdminSubscriber[]
+      payments: AdminPayment[]
+    }>('/admin/payments')
+  },
+
+  createAdminPayment(payload: {
+    user_id: number
+    amount: number
+    paid_on: string
+    method: 'bank' | 'card' | 'other'
+    reference?: string | null
+  }) {
+    return request<{ data: AdminPayment }>('/admin/payments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  adminAudit(userId?: number) {
+    const query = userId ? `?user_id=${userId}` : ''
+    return request<{ data: AdminAuditEntry[] }>(`/admin/audit${query}`)
   },
 
   adminVisits(params: { kind: 'source' | 'type'; result?: string; page?: number }) {

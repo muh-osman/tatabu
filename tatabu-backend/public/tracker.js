@@ -265,6 +265,44 @@
     trackEvent('product_view', { product_id: id });
   }
 
+  function sallaProductId() {
+    var match = location.pathname.match(/\/p(\d+)(?:\/|$)/i);
+    if (match) return match[1];
+    var button = document.querySelector('salla-add-product-button[product-id], [product-id], [data-product-id]');
+    if (!button) return null;
+    return button.getAttribute('product-id') || button.getAttribute('data-product-id');
+  }
+
+  function trackSallaProductPage() {
+    if (platform === 'zid') return;
+    var id = sallaProductId();
+    if (!id) return;
+    trackEvent('product_view', { product_id: String(id) });
+  }
+
+  function bindSallaStorefront() {
+    var tries = 0;
+    var timer = setInterval(function () {
+      tries += 1;
+      var salla = window.salla;
+      if (salla && salla.event && typeof salla.event.on === 'function') {
+        salla.event.on('product::viewed', function (payload) {
+          var data = payload && (payload.data || payload);
+          var product = data && (data.product || data);
+          if (product && product.id) trackEvent('product_view', { product_id: String(product.id) });
+        });
+      }
+      if (salla && salla.cart && salla.cart.event && typeof salla.cart.event.on === 'function') {
+        salla.cart.event.on('item.added', function (payload) {
+          var product = payload && (payload.product || (payload.data && payload.data.product) || payload);
+          var id = product && (product.id || product.product_id);
+          if (id) trackEvent('add_to_cart', { product_id: String(id) });
+        });
+      }
+      if ((salla && salla.event) || tries > 20) clearInterval(timer);
+    }, 500);
+  }
+
   function hookAddToCart() {
     document.addEventListener('click', function (e) {
       var el = e.target.closest('[data-product-id], [data-add-to-cart-form], .add-to-cart, .s-add-to-cart, button[type="submit"]');
@@ -287,6 +325,8 @@
 
     trackZidProductPage();
     if (platform === 'zid' && !zidProductId()) setTimeout(trackZidProductPage, 600);
+    trackSallaProductPage();
+    if (platform !== 'zid' && !sallaProductId()) setTimeout(trackSallaProductPage, 600);
     if (isCheckoutPage()) trackEvent('checkout_reached');
     if (isThankYouPage()) {
       var orderId = extractOrderId();
@@ -379,6 +419,7 @@
     hookAddToCart();
     hookSpaNavigation();
     if (platform === 'zid') bindZidStorefront();
+    else bindSallaStorefront();
 
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'hidden') {

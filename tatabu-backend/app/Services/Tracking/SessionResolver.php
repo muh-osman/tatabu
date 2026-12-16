@@ -14,7 +14,10 @@ class SessionResolver
 {
     public const SESSION_TIMEOUT_MINUTES = 30;
 
-    public function __construct(private TrafficClassifier $trafficClassifier) {}
+    public function __construct(
+        private TrafficClassifier $trafficClassifier,
+        private TrackingLinkMatcher $trackingLinks,
+    ) {}
 
     public function resolve(Store $store, string $visitorUuid, string $currentUrl, ?Carbon $now = null, ?string $referrer = null): array
     {
@@ -39,14 +42,23 @@ class SessionResolver
 
         if (! $session) {
             $entryUrl = $this->normalizeUrl($currentUrl);
+            $trackingLinkId = $this->trackingLinks->idFor($store, $currentUrl);
+            $classification = $this->trafficClassifier->attributesFor($entryUrl, $referrer, $store->domain);
+            if ($trackingLinkId) {
+                $classification['original_source_method'] = $classification['source_method'];
+                $classification['original_source_name'] = $classification['source_name'];
+                $classification['source_method'] = TrafficClassifier::TRACKING_LINK_METHOD;
+                $classification['source_name'] = TrafficClassifier::TRACKING_LINK_SOURCE;
+            }
             $session = TrackingSession::query()->create([
                 'session_id' => (string) Str::uuid(),
                 'visitor_id' => $visitor->id,
                 'store_id' => $store->id,
+                'tracking_link_id' => $trackingLinkId,
                 'entry_url' => $entryUrl,
                 'started_at' => $now,
                 'last_activity_at' => $now,
-                ...$this->trafficClassifier->attributesFor($entryUrl, $referrer, $store->domain),
+                ...$classification,
             ]);
         } else {
             $session->update(['last_activity_at' => $now]);

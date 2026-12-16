@@ -101,6 +101,10 @@ const layoutAr = {
   connectStore: 'ربط المتجر',
   connectAds: 'ربط المنصات الإعلانية',
   adminPanel: 'لوحة الإدارة',
+  adminSubscribers: 'إدارة المشتركين',
+  adminPlans: 'إدارة الباقات',
+  adminPayments: 'الاشتراكات والمدفوعات',
+  adminAudit: 'سجل الإدارة',
   adminVisits: 'مراجعة الزيارات',
   adminRules: 'إدارة قواعد الزيارات',
 } as const satisfies Dict
@@ -126,6 +130,10 @@ const layoutEn = {
   connectStore: 'Connect store',
   connectAds: 'Connect ad platforms',
   adminPanel: 'Admin',
+  adminSubscribers: 'Subscribers',
+  adminPlans: 'Plans',
+  adminPayments: 'Subscriptions and payments',
+  adminAudit: 'Admin log',
   adminVisits: 'Visit review',
   adminRules: 'Visit rules',
 } as const satisfies Dict

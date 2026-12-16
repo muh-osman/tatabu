@@ -18,8 +18,8 @@ import {
   formatMoneyAmount,
   formatDateYmd,
   formatNumber,
+  formatVisitAgo,
   formatVisitClock,
-  formatVisitDate,
   formatVisitSpan,
 } from '@/lib/utils'
 
@@ -268,6 +268,7 @@ export function CustomerJourneyDetailPage() {
       error={journeyQuery.error}
       order={journeyQuery.data?.order}
       sessions={journeyQuery.data?.sessions ?? []}
+      storeLogo={journeyQuery.data?.store_logo_url}
       onBack={() => navigate(listPath)}
     />
   )
@@ -398,6 +399,7 @@ function JourneyDetail({
   error,
   order,
   sessions,
+  storeLogo,
   onBack,
 }: {
   t: JourneyCopy
@@ -407,6 +409,7 @@ function JourneyDetail({
   error: unknown
   order?: Order
   sessions: JourneySession[]
+  storeLogo?: string | null
   onBack: () => void
 }) {
   const [linkSession, setLinkSession] = useState<JourneySession | null>(null)
@@ -444,7 +447,7 @@ function JourneyDetail({
           <CardContent className="pt-6 text-sm text-[var(--color-muted-foreground)]">{t.noSessions}</CardContent>
         </Card>
       ) : (
-        <VisitsTimeline t={t} lang={lang} sessions={sessions} onOpenLink={setLinkSession} />
+        <VisitsTimeline t={t} lang={lang} sessions={sessions} storeLogo={storeLogo} onOpenLink={setLinkSession} />
       )}
 
       {linkSession ? (
@@ -598,11 +601,13 @@ function VisitsTimeline({
   t,
   lang,
   sessions,
+  storeLogo,
   onOpenLink,
 }: {
   t: JourneyCopy
   lang: PublicLang
   sessions: JourneySession[]
+  storeLogo?: string | null
   onOpenLink: (session: JourneySession) => void
 }) {
   return (
@@ -640,7 +645,7 @@ function VisitsTimeline({
                 </div>
                 <div className={cn('w-0.5 flex-1', index < sessions.length - 1 ? 'bg-sky-200' : 'bg-transparent')} />
               </div>
-              <VisitCard session={session} number={number} t={t} lang={lang} onOpenLink={onOpenLink} />
+              <VisitCard session={session} number={number} t={t} lang={lang} storeLogo={storeLogo} onOpenLink={onOpenLink} />
             </div>
           </div>
         )
@@ -649,20 +654,101 @@ function VisitsTimeline({
   )
 }
 
+function isHomeEntry(url?: string | null) {
+  if (!url) return false
+  try {
+    const path = new URL(url).pathname.replace(/\/+$/, '') || '/'
+    return path === '/' || path === '/ar' || path === '/en'
+  } catch {
+    return false
+  }
+}
+
+function isProductEntry(url?: string | null) {
+  if (!url) return false
+  try {
+    const path = new URL(url).pathname
+    return /\/products\//.test(path) || /\/p\d+(?:\/|$)/.test(path)
+  } catch {
+    return false
+  }
+}
+
+function visitPageName(session: JourneySession, homepage: string) {
+  const title = session.page_title?.trim()
+  if (title) return title
+  if (isHomeEntry(session.entry_url)) return homepage
+  return null
+}
+
+function visitWhen(value: string | null | undefined, lang: PublicLang) {
+  const ago = formatVisitAgo(value, lang)
+  const clock = formatVisitClock(value, lang)
+  if (ago === '—' || clock === '—') return ago === '—' ? clock : ago
+  return `${ago} · ${clock}`
+}
+
+function VisitThumb({ src, alt, emptyLabel, contain }: { src: string | null; alt: string; emptyLabel: string; contain?: boolean }) {
+  const [failed, setFailed] = useState(false)
+  if (!src || failed) {
+    return (
+      <div
+        className={cn(
+          'grid shrink-0 place-items-center rounded-xl border border-slate-200 bg-slate-50 px-1 text-center text-[10px] leading-tight text-slate-400',
+          'size-16',
+        )}
+      >
+        {emptyLabel}
+      </div>
+    )
+  }
+
+  if (contain) {
+    return (
+      <span className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+        <img
+          src={src}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          className="size-16 object-contain scale-[2.5]"
+          onError={() => setFailed(true)}
+        />
+      </span>
+    )
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      className="size-16 shrink-0 rounded-xl border border-slate-200 bg-slate-50 object-cover"
+      onError={() => setFailed(true)}
+    />
+  )
+}
+
 function VisitCard({
   session,
   number,
   t,
   lang,
+  storeLogo,
   onOpenLink,
 }: {
   session: JourneySession
   number: number
   t: JourneyCopy
   lang: PublicLang
+  storeLogo?: string | null
   onOpenLink: (session: JourneySession) => void
 }) {
   const title = visitTitle(number, lang)
+  const pageName = visitPageName(session, t.homepage)
+  const home = isHomeEntry(session.entry_url)
+  const product = Boolean(session.is_product) || isProductEntry(session.entry_url)
+  const image = home ? httpUrl(storeLogo) : httpUrl(session.product_image_url)
+  const showThumb = home || product || Boolean(image)
   const platform = resolveTrafficPlatform(session.entry_url)
   const kind = resolveVisitKind(session.entry_url)
 
@@ -673,44 +759,52 @@ function VisitCard({
         session.is_purchase_session && 'border-green-200 bg-green-50',
       )}
     >
-      <div className="grid items-center gap-4 md:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_auto] md:gap-6">
-        <div className="min-w-0">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 flex-1">
           <h3 className="text-base font-bold">{title}</h3>
-          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-sm">
-            <span className="text-[var(--color-muted-foreground)]">{t.source}:</span>
-            {platform === 'unknown' ? (
-              <>
-                <span className="flex size-5 items-center justify-center rounded-full bg-slate-200 text-xs font-bold text-slate-500">?</span>
-                <span className="font-semibold">{t.unknownSource}</span>
-              </>
-            ) : (
-              <>
-                <PlatformLogo platform={platform} />
-                <span className="font-semibold">{TRAFFIC_PLATFORM_LABELS[platform]}</span>
-              </>
-            )}
+          <div className="mt-3 flex items-start gap-3">
+            {showThumb ? <VisitThumb src={image} alt={pageName || title} emptyLabel={t.noImage} contain={home} /> : null}
+            <div className="min-w-0">
+              {pageName ? (
+                <p className="line-clamp-2 text-sm font-bold leading-6 sm:text-base" title={pageName}>
+                  {pageName}
+                </p>
+              ) : null}
+              <div className={cn('flex flex-wrap items-center gap-x-3 gap-y-1.5', pageName && 'mt-2')}>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="text-xs text-[var(--color-muted-foreground)]">{t.visitType}:</span>
+                  <VisitTypeBadge kind={kind} t={t} />
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-sm">
+                  <span className="text-xs text-[var(--color-muted-foreground)]">{t.source}:</span>
+                  {platform === 'unknown' ? (
+                    <>
+                      <span className="flex size-5 items-center justify-center rounded-full bg-slate-200 text-xs font-bold text-slate-500">?</span>
+                      <span className="font-semibold">{t.unknownSource}</span>
+                    </>
+                  ) : (
+                    <>
+                      <PlatformLogo platform={platform} />
+                      <span className="font-semibold">{TRAFFIC_PLATFORM_LABELS[platform]}</span>
+                    </>
+                  )}
+                </span>
+                {session.is_purchase_session ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-green-600 px-2.5 py-1 text-xs font-semibold text-white">
+                    {t.purchased}
+                    <Check className="size-3.5" />
+                  </span>
+                ) : null}
+              </div>
+            </div>
           </div>
         </div>
 
-        <div className="flex flex-col gap-2 md:items-center">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm text-[var(--color-muted-foreground)]">{t.visitType}:</span>
-            <VisitTypeBadge kind={kind} t={t} />
-            {session.is_purchase_session ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-green-600 px-2.5 py-1 text-xs font-semibold text-white">
-                {t.purchased}
-                <Check className="size-3.5" />
-              </span>
-            ) : null}
-          </div>
-          <p className="inline-flex items-center gap-1.5 text-sm">
-            <CalendarDays className="size-4 text-[var(--color-muted-foreground)]" />
-            {formatVisitDate(session.started_at, lang)}
+        <div className="flex w-full shrink-0 flex-col items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-center sm:w-auto sm:min-w-52">
+          <p className="inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap">
+            <CalendarDays className="size-4 shrink-0 text-[var(--color-muted-foreground)]" />
+            {visitWhen(session.started_at, lang)}
           </p>
-          <p className="text-sm text-[var(--color-muted-foreground)]">{formatVisitClock(session.started_at, lang)}</p>
-        </div>
-
-        <div className="flex flex-col items-start gap-2 md:items-center">
           <p className="inline-flex items-center gap-1 text-xs text-[var(--color-muted-foreground)]">
             <Clock3 className="size-3.5" />
             {t.visitDuration}

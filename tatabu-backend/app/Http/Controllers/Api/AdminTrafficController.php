@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\TrackingSession;
 use App\Models\TrafficRule;
 use App\Models\TrafficSource;
+use App\Services\Tracking\TrackingLinkMatcher;
 use App\Services\Tracking\TrafficClassifier;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -13,7 +14,10 @@ use Illuminate\Validation\Rule;
 
 class AdminTrafficController extends Controller
 {
-    public function __construct(private TrafficClassifier $classifier) {}
+    public function __construct(
+        private TrafficClassifier $classifier,
+        private TrackingLinkMatcher $trackingLinks,
+    ) {}
 
     public function sources(): JsonResponse
     {
@@ -168,7 +172,7 @@ class AdminTrafficController extends Controller
         ];
 
         $query = TrackingSession::query()
-            ->with('store:id,name')
+            ->with(['store:id,name', 'trackingLink:id,code,name'])
             ->whereNotNull('traffic_classified_at')
             ->latest('started_at');
 
@@ -192,20 +196,30 @@ class AdminTrafficController extends Controller
 
         return response()->json([
             'stats' => $stats,
-            'data' => $paginator->getCollection()->map(fn (TrackingSession $session) => [
-                'id' => $session->id,
-                'store_name' => $session->store?->name,
-                'url' => $this->classifier->redactUrl($session->entry_url, $session->click_ids ?? []),
-                'click_ids' => $session->click_ids ?? [],
-                'utm_source' => $session->utm_source,
-                'utm_medium' => $session->utm_medium,
-                'referrer_host' => $session->referrer_host,
-                'source_method' => $session->source_method,
-                'source_name' => $session->source_name,
-                'visit_type_method' => $session->visit_type_method,
-                'visit_type' => $session->visit_type ?: TrafficClassifier::TYPE_UNSPECIFIED,
-                'started_at' => $session->started_at?->toIso8601String(),
-            ])->values(),
+            'data' => $paginator->getCollection()->map(function (TrackingSession $session) {
+                $attached = $session->tracking_link_id !== null;
+                $code = $session->trackingLink?->code ?? $this->trackingLinks->codeFrom($session->entry_url);
+                $original = $session->original_source_name
+                    ?? ($attached && $session->source_method !== TrafficClassifier::TRACKING_LINK_METHOD ? $session->source_name : null);
+
+                return [
+                    'id' => $session->id,
+                    'store_name' => $session->store?->name,
+                    'url' => $this->classifier->redactUrl($session->entry_url, $session->click_ids ?? []),
+                    'click_ids' => $session->click_ids ?? [],
+                    'tracking_code' => $code,
+                    'tracking_name' => $attached ? $session->trackingLink?->name : null,
+                    'utm_source' => $session->utm_source,
+                    'utm_medium' => $session->utm_medium,
+                    'referrer_host' => $session->referrer_host,
+                    'source_method' => $attached ? TrafficClassifier::TRACKING_LINK_METHOD : $session->source_method,
+                    'source_name' => $attached ? TrafficClassifier::TRACKING_LINK_SOURCE : $session->source_name,
+                    'original_source_name' => $attached ? $original : $session->source_name,
+                    'visit_type_method' => $session->visit_type_method,
+                    'visit_type' => $session->visit_type ?: TrafficClassifier::TYPE_UNSPECIFIED,
+                    'started_at' => $session->started_at?->toIso8601String(),
+                ];
+            })->values(),
             'current_page' => $paginator->currentPage(),
             'last_page' => $paginator->lastPage(),
             'total' => $paginator->total(),

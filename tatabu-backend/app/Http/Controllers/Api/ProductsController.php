@@ -4,7 +4,12 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Concerns\ResolvesDashboardStore;
 use App\Http\Controllers\Controller;
+use App\Models\Product;
+use App\Models\Store;
+use App\Services\Salla\SallaPerformanceBootstrap;
+use App\Services\Zid\ProductInsightRules;
 use App\Services\Zid\ZidProductPerformance;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -12,20 +17,93 @@ class ProductsController extends Controller
 {
     use ResolvesDashboardStore;
 
-    public function __construct(private readonly ZidProductPerformance $performance) {}
+    public function __construct(
+        private readonly ZidProductPerformance $performance,
+        private readonly ProductInsightRules $insights,
+    ) {}
 
     public function index(Request $request): JsonResponse
     {
-        $store = $this->resolveStore($request);
-
-        if (! $store->isZid()) {
-            return response()->json([
-                'message' => 'أداء المنتجات متاح لمتاجر زد.',
-            ], 404);
-        }
+        $store = $this->store($request);
+        [$from, $to, $soldDays] = $this->bounds($request);
 
         return response()->json([
-            'data' => $this->performance->forStore($store),
+            'data' => $this->performance->forStore($store, $from, $to, $soldDays),
+            'rules' => $this->insights->normalize($store->product_insight_rules),
+            'from' => $from->toDateString(),
+            'to' => $to->toDateString(),
+            'sold_days' => $soldDays,
         ]);
+    }
+
+    public function show(Request $request, Product $product): JsonResponse
+    {
+        $store = $this->store($request);
+        if ($product->store_id !== $store->id || $product->status === 'deleted') {
+            abort(404);
+        }
+        [$from, $to, $soldDays] = $this->bounds($request);
+
+        return response()->json([
+            'data' => $this->performance->detail($store, $product, $from, $to, $soldDays),
+        ]);
+    }
+
+    public function rules(Request $request): JsonResponse
+    {
+        $store = $this->store($request);
+
+        return response()->json([
+            'rules' => $this->insights->normalize($store->product_insight_rules),
+        ]);
+    }
+
+    public function updateRules(Request $request): JsonResponse
+    {
+        $store = $this->store($request);
+        $rules = $this->insights->validate($request->all());
+        $store->update(['product_insight_rules' => $rules]);
+
+        return response()->json(['rules' => $rules]);
+    }
+
+    /**
+     * @return array{0: Carbon, 1: Carbon, 2: int}
+     */
+    private function bounds(Request $request): array
+    {
+        $validated = $request->validate([
+            'from' => ['nullable', 'date'],
+            'to' => ['nullable', 'date'],
+            'sold_days' => ['nullable', 'integer'],
+        ]);
+
+        $from = isset($validated['from'])
+            ? Carbon::parse($validated['from'])->startOfDay()
+            : now()->subDays(29)->startOfDay();
+        $to = isset($validated['to'])
+            ? Carbon::parse($validated['to'])->endOfDay()
+            : now()->endOfDay();
+
+        if ($from->greaterThan($to)) {
+            abort(422, 'تاريخ البداية يجب أن يسبق تاريخ النهاية.');
+        }
+
+        $soldDays = (int) ($validated['sold_days'] ?? 30);
+        if (! in_array($soldDays, [1, 7, 30, 60, 90, 360], true)) {
+            $soldDays = 30;
+        }
+
+        return [$from, $to, $soldDays];
+    }
+
+    private function store(Request $request): Store
+    {
+        $store = $this->resolveStore($request);
+        if (! $store->isZid()) {
+            app(SallaPerformanceBootstrap::class)->ensure($store);
+        }
+
+        return $store;
     }
 }

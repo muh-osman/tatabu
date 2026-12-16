@@ -15,6 +15,7 @@ import { cn } from '@/lib/utils'
 type Kind = 'source' | 'type'
 
 const METHOD_LABEL: Record<string, string> = {
+  tracking_link: 'Tracking Link',
   click_id: 'Click ID',
   utm: 'UTM',
   referrer: 'Referrer',
@@ -129,10 +130,12 @@ export function AdminVisitsPage() {
               <TableHead>{t.time}</TableHead>
               <TableHead>URL</TableHead>
               <TableHead>{t.clickId}</TableHead>
+              <TableHead>{t.trackingId}</TableHead>
               <TableHead>{kind === 'type' ? t.utmMedium : t.utmSource}</TableHead>
               <TableHead>{t.referrer}</TableHead>
               <TableHead>{t.method}</TableHead>
               <TableHead>{kind === 'type' ? t.visitType : t.visitSource}</TableHead>
+              {kind === 'source' ? <TableHead>{t.originalSource}</TableHead> : null}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -158,6 +161,9 @@ export function AdminVisitsPage() {
                   <TableCell dir="ltr" className="text-start">
                     {visit.click_ids.length ? visit.click_ids.join(', ') : t.noMethod}
                   </TableCell>
+                  <TableCell>
+                    <TrackingCell visit={visit} invalidLabel={t.trackingInvalid} emptyLabel={t.noMethod} />
+                  </TableCell>
                   <TableCell dir="ltr" className="text-start">
                     {(kind === 'type' ? visit.utm_medium : visit.utm_source) || t.noMethod}
                   </TableCell>
@@ -168,11 +174,16 @@ export function AdminVisitsPage() {
                   <TableCell>
                     <ResultLabel visit={visit} kind={kind} t={t} />
                   </TableCell>
+                  {kind === 'source' ? (
+                    <TableCell>
+                      <SourceName name={visit.original_source_name} unknown={t.unknownSource} />
+                    </TableCell>
+                  ) : null}
                 </TableRow>
               ))
             ) : (
               <TableRow>
-                <TableCell colSpan={8} className="text-center text-[var(--color-muted-foreground)]">
+                <TableCell colSpan={kind === 'source' ? 10 : 9} className="text-center text-[var(--color-muted-foreground)]">
                   {query.isLoading ? common.loading : t.emptyVisits}
                 </TableCell>
               </TableRow>
@@ -222,20 +233,33 @@ export function AdminVisitsPage() {
   )
 }
 
+function TrackingCell({ visit, invalidLabel, emptyLabel }: { visit: TrafficVisit; invalidLabel: string; emptyLabel: string }) {
+  if (!visit.tracking_code) return <span>{emptyLabel}</span>
+  return (
+    <div>
+      <p dir="ltr" className="text-start font-semibold">?tt={visit.tracking_code}</p>
+      <p className="text-xs text-[var(--color-muted-foreground)]">{visit.tracking_name || invalidLabel}</p>
+    </div>
+  )
+}
+
+function SourceName({ name, unknown }: { name?: string | null; unknown: string }) {
+  if (!name) return <span>{unknown}</span>
+  return (
+    <span className="inline-flex items-center gap-2">
+      <SourceLogo name={name} />
+      <span>{name}</span>
+    </span>
+  )
+}
+
 function ResultLabel({ visit, kind, t }: { visit: TrafficVisit; kind: Kind; t: AdminCopy }) {
   if (kind === 'type') {
     const label = visit.visit_type === 'ad' ? t.ad : visit.visit_type === 'organic' ? t.organic : t.unspecified
     return <span>{label}</span>
   }
 
-  if (!visit.source_name) return <span>{t.unknownSource}</span>
-
-  return (
-    <span className="inline-flex items-center gap-2">
-      <SourceLogo name={visit.source_name} />
-      <span>{visit.source_name}</span>
-    </span>
-  )
+  return <SourceName name={visit.source_name} unknown={t.unknownSource} />
 }
 
 function methodLabel(method: string | null, t: AdminCopy) {

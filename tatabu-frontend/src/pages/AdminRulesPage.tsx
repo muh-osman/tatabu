@@ -156,6 +156,7 @@ export function AdminRulesPage() {
         <p className="font-semibold">{t.howTitle}</p>
         <ul className="mt-1 list-disc ps-5 text-[var(--color-muted-foreground)]">
           <li>{t.howSource}</li>
+          <li>{t.howTracking}</li>
           <li>{t.howType}</li>
           <li>{t.howStop}</li>
           <li>{t.howFallback}</li>

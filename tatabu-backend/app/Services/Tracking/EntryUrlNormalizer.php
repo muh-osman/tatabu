@@ -48,12 +48,38 @@ class EntryUrlNormalizer
         return $scheme.'://'.$host.$port.$path.$query;
     }
 
+    /**
+     * URL shown under a visit source: click IDs and analytics params are removed,
+     * while utm_* and the tracking-link code stay so each link stays on its source.
+     */
+    public function variant(?string $url): string
+    {
+        $url = trim((string) $url);
+        if ($url === '') {
+            return '';
+        }
+
+        $parts = parse_url($url);
+        if (! is_array($parts) || empty($parts['host'])) {
+            return $url;
+        }
+
+        $scheme = strtolower((string) ($parts['scheme'] ?? 'https'));
+        $host = strtolower((string) $parts['host']);
+        $port = $this->portSuffix($scheme, $parts['port'] ?? null);
+        $path = $this->path($parts['path'] ?? null);
+        $query = $this->variantQuery($parts['query'] ?? null);
+
+        return $scheme.'://'.$host.$port.$path.$query;
+    }
+
     public function isTrackingParam(string $name): bool
     {
         $name = strtolower($name);
 
         return str_starts_with($name, 'utm_')
             || str_ends_with($name, 'clid')
+            || in_array($name, ['tt', 'ttid'], true)
             || in_array($name, self::EXTRA_TRACKING_PARAMS, true);
     }
 
@@ -108,5 +134,39 @@ class EntryUrlNormalizer
         }
 
         return '?'.implode('&', $pairs);
+    }
+
+    private function variantQuery(mixed $query): string
+    {
+        if (! is_string($query) || $query === '') {
+            return '';
+        }
+
+        parse_str($query, $raw);
+        $kept = [];
+        foreach ($raw as $key => $value) {
+            $name = strtolower((string) $key);
+            if ($this->isClickOrAnalyticsParam($name)) {
+                continue;
+            }
+            $kept[$name] = is_array($value) ? implode(',', $value) : (string) $value;
+        }
+
+        if ($kept === []) {
+            return '';
+        }
+
+        ksort($kept);
+        $pairs = [];
+        foreach ($kept as $key => $value) {
+            $pairs[] = rawurlencode($key).'='.rawurlencode($value);
+        }
+
+        return '?'.implode('&', $pairs);
+    }
+
+    private function isClickOrAnalyticsParam(string $name): bool
+    {
+        return str_ends_with($name, 'clid') || in_array($name, self::EXTRA_TRACKING_PARAMS, true);
     }
 }

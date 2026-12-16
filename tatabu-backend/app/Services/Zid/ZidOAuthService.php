@@ -5,6 +5,7 @@ namespace App\Services\Zid;
 use App\Jobs\SyncZidCatalogJob;
 use App\Models\Store;
 use App\Models\User;
+use App\Services\Stores\StoreLogo;
 use App\Services\StoreClaimService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -59,6 +60,17 @@ class ZidOAuthService
         $tokens = $this->exchange($code, 'authorization_code');
         $profile = $this->client->profile($tokens['access_token'], $tokens['authorization_token']);
         $storeProfile = $this->storeFromProfile($profile);
+        $attributes = [
+            'salla_store_id' => null,
+            'zid_store_id' => $storeProfile['zid_store_id'],
+            'name' => $storeProfile['name'],
+            'domain' => $storeProfile['domain'],
+            'merchant_email' => $storeProfile['merchant_email'],
+            'access_token' => $tokens['access_token'],
+        ];
+        if ($storeProfile['logo_url'] !== null) {
+            $attributes['logo_url'] = $storeProfile['logo_url'];
+        }
 
         $store = Store::query()->updateOrCreate(
             [
@@ -66,12 +78,7 @@ class ZidOAuthService
                 'external_store_id' => $storeProfile['external_store_id'],
             ],
             [
-                'salla_store_id' => null,
-                'zid_store_id' => $storeProfile['zid_store_id'],
-                'name' => $storeProfile['name'],
-                'domain' => $storeProfile['domain'],
-                'merchant_email' => $storeProfile['merchant_email'],
-                'access_token' => $tokens['access_token'],
+                ...$attributes,
                 'refresh_token' => $tokens['refresh_token'],
                 'authorization_token' => $tokens['authorization_token'],
                 'token_expires_at' => $tokens['expires_at'],
@@ -201,7 +208,7 @@ class ZidOAuthService
 
     /**
      * @param  array<string, mixed>  $profile
-     * @return array{external_store_id: string, zid_store_id: ?int, name: string, domain: ?string, merchant_email: ?string}
+     * @return array{external_store_id: string, zid_store_id: ?int, name: string, domain: ?string, merchant_email: ?string, logo_url: ?string}
      */
     protected function storeFromProfile(array $profile): array
     {
@@ -222,6 +229,7 @@ class ZidOAuthService
             'name' => (string) ($store['title'] ?? 'متجر زد'),
             'domain' => is_string($domain) && $domain !== '' ? $domain : null,
             'merchant_email' => is_string($user['email'] ?? null) ? $user['email'] : (is_string($store['email'] ?? null) ? $store['email'] : null),
+            'logo_url' => StoreLogo::normalize($store['logo'] ?? $store['icon'] ?? null),
         ];
     }
 

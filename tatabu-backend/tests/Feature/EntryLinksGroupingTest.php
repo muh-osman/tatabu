@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\EventLog;
 use App\Models\Order;
 use App\Models\PageView;
+use App\Models\Product;
 use App\Models\Store;
 use App\Models\TrackingSession;
 use App\Models\TrafficSource;
@@ -65,6 +66,7 @@ class EntryLinksGroupingTest extends TestCase
         $this->assertEquals(100, $merged['conversion_rate']);
         $this->assertEquals(350, $merged['sales']);
         $this->assertSame('سيارة أطفال', $merged['page_title']);
+        $this->assertNotNull($merged['last_purchase_at']);
         $this->assertSame(1, $separate['visits']);
         $this->assertSame(0, $separate['orders']);
 
@@ -81,6 +83,25 @@ class EntryLinksGroupingTest extends TestCase
         $this->assertSame(1, $sources['Google']['orders']);
         $this->assertEquals(100, $sources['Google']['sales']);
         $this->assertSame('https://cdn.test/google.png', $sources['Google']['logo']);
+
+        $tiktokLinks = collect($sources['TikTok']['links']);
+        $googleLinks = collect($sources['Google']['links']);
+        $this->assertCount(1, $tiktokLinks);
+        $this->assertSame('https://shop.test/products/car?utm_source=tiktok', $tiktokLinks[0]['entry_url']);
+        $this->assertSame('ad', $tiktokLinks[0]['visit_type']);
+        $this->assertSame(1, $tiktokLinks[0]['unique_visitors']);
+        $this->assertSame(1, $tiktokLinks[0]['buyers']);
+        $this->assertEquals(250, $tiktokLinks[0]['sales']);
+        $this->assertCount(1, $googleLinks);
+        $this->assertSame('https://shop.test/products/car', $googleLinks[0]['entry_url']);
+        $this->assertSame(1, $googleLinks[0]['unique_visitors']);
+        $this->assertEquals(100, $googleLinks[0]['sales']);
+        $this->assertFalse($googleLinks->contains(fn (array $link) => str_contains($link['entry_url'], 'utm_source=tiktok')));
+        $this->assertFalse($tiktokLinks->contains(fn (array $link) => $link['entry_url'] === 'https://shop.test/products/car'));
+
+        $colorLinks = collect($separate['sources'])->keyBy('name')['Google']['links'];
+        $this->assertSame('https://shop.test/products/car?color=red&utm_medium=cpc', $colorLinks[0]['entry_url']);
+        $this->assertCount(1, $colorLinks);
 
         $this->getJson('/api/entry-links?from='.$from.'&to='.$to.'&q='.urlencode('color=red'))
             ->assertOk()
@@ -146,6 +167,40 @@ class EntryLinksGroupingTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.0.engaged_count', 0)
             ->assertJsonPath('data.0.bounce_count', 1);
+    }
+
+    public function test_entry_links_match_product_photo_and_name_search(): void
+    {
+        [$store] = $this->actingStore();
+        $from = now()->subDays(7)->toDateString();
+        $to = now()->toDateString();
+        $this->makeSession($store, 'https://shop.test/ar/products/car', 'Google', 'ad');
+        $this->makeSession($store, 'https://shop.test/', 'Google', 'organic');
+
+        Product::query()->create([
+            'store_id' => $store->id,
+            'external_product_id' => 'car-1',
+            'name' => 'سيارة أطفال كهربائية',
+            'image_url' => 'https://cdn.test/car.webp',
+            'url' => 'https://shop.test/products/car',
+        ]);
+
+        $rows = collect($this->getJson("/api/entry-links?from={$from}&to={$to}&sort_by=unique_visitors")
+            ->assertOk()
+            ->json('data'))->keyBy('entry_url');
+
+        $this->assertSame('سيارة أطفال كهربائية', $rows['https://shop.test/ar/products/car']['product_name']);
+        $this->assertSame('https://cdn.test/car.webp', $rows['https://shop.test/ar/products/car']['image_url']);
+        $this->assertNull($rows['https://shop.test/']['image_url']);
+
+        $this->getJson('/api/entry-links?from='.$from.'&to='.$to.'&q='.urlencode('كهربائية'))
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.entry_url', 'https://shop.test/ar/products/car')
+            ->assertJsonPath('suggestions.0.product_name', 'سيارة أطفال كهربائية');
+
+        $this->getJson("/api/entry-links?from={$from}&to={$to}&sort_by=last_purchase_at")
+            ->assertOk();
     }
 
     /**

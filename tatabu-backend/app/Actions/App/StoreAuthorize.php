@@ -6,6 +6,7 @@ use App\Actions\BaseAction;
 use App\Models\Store;
 use App\Services\SallaAuthService;
 use App\Services\StoreClaimService;
+use App\Services\Stores\StoreLogo;
 use League\OAuth2\Client\Token\AccessToken;
 
 class StoreAuthorize extends BaseAction
@@ -22,17 +23,24 @@ class StoreAuthorize extends BaseAction
         $storeDetails = $service->getResourceOwner(new AccessToken($this->data));
         $sallaStoreId = (int) $storeDetails->getStoreId();
         $merchantEmail = $storeDetails->getEmail() ?: null;
+        $attributes = [
+            'name' => method_exists($storeDetails, 'getStoreName')
+                ? ($storeDetails->getStoreName() ?: 'متجر سلة')
+                : 'متجر سلة',
+            'domain' => method_exists($storeDetails, 'getStoreUrl')
+                ? $storeDetails->getStoreUrl()
+                : null,
+            'merchant_email' => $merchantEmail,
+        ];
+        $logo = StoreLogo::normalize(method_exists($storeDetails, 'getStoreAvatar') ? $storeDetails->getStoreAvatar() : null);
+        if ($logo !== null) {
+            $attributes['logo_url'] = $logo;
+        }
 
         $store = Store::query()->updateOrCreate(
             ['salla_store_id' => $sallaStoreId],
             [
-                'name' => method_exists($storeDetails, 'getStoreName')
-                    ? ($storeDetails->getStoreName() ?: 'متجر سلة')
-                    : 'متجر سلة',
-                'domain' => method_exists($storeDetails, 'getStoreUrl')
-                    ? $storeDetails->getStoreUrl()
-                    : null,
-                'merchant_email' => $merchantEmail,
+                ...$attributes,
                 'access_token' => $this->data['access_token'],
                 'refresh_token' => $this->data['refresh_token'],
                 'token_expires_at' => isset($this->data['expires'])

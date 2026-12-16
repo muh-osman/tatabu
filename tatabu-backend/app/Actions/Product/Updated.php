@@ -3,6 +3,7 @@
 namespace App\Actions\Product;
 
 use App\Actions\BaseAction;
+use App\Services\Salla\SallaProductRecorder;
 
 /**
  * @property string merchant example "1029864349"
@@ -15,6 +16,6 @@ class Updated extends BaseAction
 {
     public function handle()
     {
-        // you can do whatever you want
+        app(SallaProductRecorder::class)->upsert($this->merchant, $this->data);
     }
 }

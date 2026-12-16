@@ -7,15 +7,17 @@ use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Illuminate\Support\Collection;
 use Laravel\Sanctum\HasApiTokens;
 
 /**
  * @property-read OauthToken|null $token
  */
-#[Fillable(['name', 'email', 'password', 'must_set_password'])]
+#[Fillable(['name', 'email', 'phone', 'password', 'must_set_password'])]
 #[Hidden(['password', 'remember_token'])]
 class User extends Authenticatable
 {
@@ -28,6 +30,8 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'must_set_password' => 'boolean',
+            'last_login_at' => 'datetime',
+            'suspended_at' => 'datetime',
         ];
     }
 
@@ -44,6 +48,16 @@ class User extends Authenticatable
     public function tiktokConnection(): HasOne
     {
         return $this->hasOne(TiktokConnection::class);
+    }
+
+    public function subscription(): HasOne
+    {
+        return $this->hasOne(Subscription::class);
+    }
+
+    public function payments(): HasMany
+    {
+        return $this->hasMany(Payment::class);
     }
 
     public function isAdmin(): bool
@@ -67,7 +81,7 @@ class User extends Authenticatable
     }
 
     /**
-     * @return array{id: int, name: string, email: string, is_admin: bool, stores: \Illuminate\Support\Collection}
+     * @return array{id: int, name: string, email: string, is_admin: bool, stores: Collection}
      */
     public function toDashboardArray(): array
     {

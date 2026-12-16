@@ -181,6 +181,27 @@ export function formatVisitDate(value?: string | null, lang: PublicLang = 'ar') 
   }).format(date)
 }
 
+export function formatVisitAgo(value?: string | null, lang: PublicLang = 'ar') {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  const en = lang === 'en'
+  const days = calendarDaysBeforeToday(date)
+  if (days <= 0) return en ? 'Today' : 'اليوم'
+  if (days === 1) return en ? 'Yesterday' : 'أمس'
+  if (en) return days === 2 ? '2 days ago' : `${formatNumber(days)} days ago`
+  if (days === 2) return 'قبل يومين'
+  if (days <= 10) return `قبل ${formatNumber(days)} أيام`
+  return `قبل ${formatNumber(days)} يوماً`
+}
+
+function calendarDaysBeforeToday(date: Date) {
+  const start = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+  const today = new Date()
+  const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
+  return Math.round((todayStart - start) / 86400000)
+}
+
 export function formatVisitClock(value?: string | null, lang: PublicLang = 'ar') {
   if (!value) return '—'
   const date = new Date(value)

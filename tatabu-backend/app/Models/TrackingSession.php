@@ -14,6 +14,7 @@ class TrackingSession extends Model
         'session_id',
         'visitor_id',
         'store_id',
+        'tracking_link_id',
         'entry_url',
         'click_ids',
         'utm_source',
@@ -21,6 +22,8 @@ class TrackingSession extends Model
         'referrer_host',
         'source_method',
         'source_name',
+        'original_source_method',
+        'original_source_name',
         'visit_type_method',
         'visit_type',
         'traffic_classified_at',
@@ -49,6 +52,11 @@ class TrackingSession extends Model
     public function store(): BelongsTo
     {
         return $this->belongsTo(Store::class);
+    }
+
+    public function trackingLink(): BelongsTo
+    {
+        return $this->belongsTo(TrackingLink::class);
     }
 
     public function pageViews(): HasMany

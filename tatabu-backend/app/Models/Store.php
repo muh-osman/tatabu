@@ -17,6 +17,7 @@ class Store extends Model
         'zid_store_id',
         'name',
         'domain',
+        'logo_url',
         'merchant_email',
         'claim_code_hash',
         'claim_code_expires_at',
@@ -25,6 +26,7 @@ class Store extends Model
         'authorization_token',
         'token_expires_at',
         'status',
+        'product_insight_rules',
     ];
 
     protected $hidden = [
@@ -42,6 +44,7 @@ class Store extends Model
             'authorization_token' => 'encrypted',
             'token_expires_at' => 'datetime',
             'claim_code_expires_at' => 'datetime',
+            'product_insight_rules' => 'array',
         ];
     }
 

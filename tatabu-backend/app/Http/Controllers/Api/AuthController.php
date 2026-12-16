@@ -51,6 +51,14 @@ class AuthController extends Controller
             ]);
         }
 
+        if ($user->suspended_at) {
+            throw ValidationException::withMessages([
+                'email' => ['هذا الحساب موقوف.'],
+            ]);
+        }
+
+        $user->forceFill(['last_login_at' => now()])->save();
+
         $token = $user->createToken('dashboard')->plainTextToken;
 
         return response()->json([

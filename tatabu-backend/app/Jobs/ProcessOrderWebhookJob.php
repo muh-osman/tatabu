@@ -6,6 +6,8 @@ use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\Store;
+use App\Services\Salla\SallaOrderLines;
+use App\Services\Salla\SallaProductMapper;
 use App\Services\Tracking\OrderSessionLinker;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -66,6 +68,7 @@ class ProcessOrderWebhookJob implements ShouldQueue
                 ],
                 $attributes
             );
+            $this->syncLineItems($order, $store, app(SallaOrderLines::class)->from($this->data));
         }
 
         $linker->link($order, $store, $this->data);
@@ -92,6 +95,10 @@ class ProcessOrderWebhookJob implements ShouldQueue
                 ->where('store_id', $store->id)
                 ->where('external_product_id', $externalId)
                 ->first();
+
+            if (! $product && ! $store->isZid()) {
+                $product = app(SallaProductMapper::class)->fromOrderLine($store, $item);
+            }
 
             OrderItem::query()->create([
                 'order_id' => $order->id,

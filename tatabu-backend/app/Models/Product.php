@@ -18,12 +18,21 @@ class Product extends Model
         'image_url',
         'url',
         'status',
+        'inventory_quantity',
+        'inventory_infinite',
+        'cost',
+        'category_name',
+        'has_description',
     ];
 
     protected function casts(): array
     {
         return [
             'price' => 'decimal:2',
+            'inventory_quantity' => 'integer',
+            'inventory_infinite' => 'boolean',
+            'cost' => 'decimal:2',
+            'has_description' => 'boolean',
         ];
     }
 

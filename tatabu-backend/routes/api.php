@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\AdminBillingController;
 use App\Http\Controllers\Api\AdminTrafficController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CollectController;
@@ -8,6 +9,7 @@ use App\Http\Controllers\Api\PasswordResetController;
 use App\Http\Controllers\Api\ProductsController;
 use App\Http\Controllers\Api\SallaIntegrationController;
 use App\Http\Controllers\Api\TikTokCampaignsController;
+use App\Http\Controllers\Api\TrackingLinksController;
 use App\Http\Controllers\Api\TikTokIntegrationController;
 use App\Http\Controllers\Api\ZidIntegrationController;
 use App\Http\Controllers\Webhooks\SallaWebhookController;
@@ -38,8 +40,36 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/orders/{order}/journey', [DashboardController::class, 'orderJourney']);
     Route::get('/campaigns', [DashboardController::class, 'campaigns']);
     Route::get('/entry-links', [DashboardController::class, 'entryLinks']);
+    Route::get('/tracking-links', [TrackingLinksController::class, 'index']);
+    Route::post('/tracking-links', [TrackingLinksController::class, 'store']);
+    Route::patch('/tracking-links/{trackingLink}', [TrackingLinksController::class, 'update']);
+    Route::post('/tracking-links/{trackingLink}/archive', [TrackingLinksController::class, 'archive']);
+    Route::post('/tracking-links/{trackingLink}/restore', [TrackingLinksController::class, 'restore']);
+    Route::get('/tracking-links/{trackingLink}/behavior', [TrackingLinksController::class, 'behavior']);
     Route::get('/entry-urls', [DashboardController::class, 'entryUrlSuggestions']);
     Route::get('/products', [ProductsController::class, 'index']);
+    Route::get('/product-insight-rules', [ProductsController::class, 'rules']);
+    Route::put('/product-insight-rules', [ProductsController::class, 'updateRules']);
+    Route::get('/products/{product}', [ProductsController::class, 'show']);
+
+    Route::middleware(EnsureAdmin::class)->prefix('admin')->group(function () {
+        Route::get('/subscribers', [AdminBillingController::class, 'subscribers']);
+        Route::post('/subscribers', [AdminBillingController::class, 'storeSubscriber']);
+        Route::get('/subscribers/{user}', [AdminBillingController::class, 'showSubscriber']);
+        Route::patch('/subscribers/{user}', [AdminBillingController::class, 'updateSubscriber']);
+        Route::post('/subscribers/{user}/suspend', [AdminBillingController::class, 'suspend']);
+        Route::post('/subscribers/{user}/extend', [AdminBillingController::class, 'extend']);
+        Route::post('/subscribers/{user}/price', [AdminBillingController::class, 'price']);
+        Route::post('/subscribers/{user}/note', [AdminBillingController::class, 'note']);
+        Route::post('/subscribers/{user}/invite', [AdminBillingController::class, 'invite']);
+        Route::post('/subscribers/{user}/link-note', [AdminBillingController::class, 'linkNote']);
+        Route::get('/plans', [AdminBillingController::class, 'plans']);
+        Route::post('/plans', [AdminBillingController::class, 'storePlan']);
+        Route::patch('/plans/{plan}', [AdminBillingController::class, 'updatePlan']);
+        Route::get('/payments', [AdminBillingController::class, 'payments']);
+        Route::post('/payments', [AdminBillingController::class, 'storePayment']);
+        Route::get('/audit', [AdminBillingController::class, 'audit']);
+    });
 
     Route::middleware(EnsureAdmin::class)->prefix('admin/traffic')->group(function () {
         Route::get('/sources', [AdminTrafficController::class, 'sources']);

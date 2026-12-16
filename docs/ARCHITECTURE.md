@@ -54,7 +54,7 @@ webhook طلبات ومنتجات                    ├─ orders + ربط ال
 الجلسة فترة نشاط. حد الصمت **30 دقيقة** في المتصفح وفي الخادم (`SessionResolver::SESSION_TIMEOUT_MINUTES`).
 
 - `session_id` رقم UUID يُحفظ في `localStorage` تحت `_tatabu_sid`.
-- `entry_url` هو أول عنوان في الجلسة بعد تطبيع الرابط. صفحة الزيارات وتقرير الرابط يجمّعان عبر `EntryUrlNormalizer` بعد حذف معلمات التتبع. حملات TikTok تبقى على الرابط الخام، وعلى تعريف التفاعل الأضيق في [DECISIONS.md](DECISIONS.md) (D10). صفحة الزيارات تستبدل على صف الرابط الأساسي الزوار الفريدين والمشترين والتفاعل الأوسع (D24).
+- `entry_url` هو أول عنوان في الجلسة بعد تطبيع الرابط. صفحة الزيارات وتقرير الرابط يجمّعان عبر `EntryUrlNormalizer` بعد حذف معلمات التتبع. حملات TikTok تبقى على الرابط الخام، وعلى تعريف التفاعل الأضيق في [DECISIONS.md](DECISIONS.md) (D10). صفحة الزيارات تستبدل على صف الرابط الأساسي الزوار الفريدين والمشترين والتفاعل الأوسع (D24). رابط التتبع النشط (`tt`) يُربط بـ `tracking_link_id` عند الإنشاء ويسبق قواعد المصدر (D25).
 - عند تجاوز 30 دقيقة يُغلق السجل القائم بـ `ended_at = last_activity_at` وتُفتح جلسة جديدة.
 - `session_end` من المتصفح يسجّل توقف النشاط ومدة الصفحة المفتوحة. لا يُنهي الجلسة وحده.
 
@@ -89,9 +89,9 @@ LCP يُؤجَّل حتى 8 ثوانٍ أو حتى تصل القيمة، ثم ت
 - `utm_source` و`utm_medium`
 - نطاق المُحيل إذا كان خارج المتجر
 
-ترتيب مصدر الزيارة: معرّف النقر، ثم `utm_source`، ثم المُحيل.
+ترتيب مصدر الزيارة: رابط تتبع نشط يطابق `tt`، ثم معرّف النقر، ثم `utm_source`، ثم المُحيل. عند مطابقة الرابط يُحفظ ناتج القواعد في `original_source_*` والمصدر الظاهر يصبح «رابط تتبع».
 
-ترتيب نوع الزيارة: معرّف النقر، ثم `utm_medium`. الناتج `ad` أو `organic` أو `unspecified`.
+ترتيب نوع الزيارة: معرّف النقر، ثم `utm_medium`. الناتج `ad` أو `organic` أو `unspecified`. معامل `tt` لا يغيّر النوع.
 
 القواعد الابتدائية في `TrafficCatalog`: Google وTikTok وSnapchat وMeta وغيرها. المدير يضيف مصادر وقواعد من `/admin/rules` دون نشر كود. الشعارات تُعرض في لوحة الإدارة.
 
@@ -133,9 +133,10 @@ Visitor → TrackingSession → PageViews + EventLogs
 
 - OAuth Easy Mode وwebhooks على `POST /api/webhooks/salla` مع التحقق من التوقيع.
 - أحداث التطبيق: التفويض والتثبيت والإزالة.
-- أحداث المتجر: `order.created` و`order.updated`، وتُعالج في الطابور.
+- أحداث المتجر: `order.created` و`order.updated`، وتُعالج في الطابور. منتجات سلة تُحفظ عبر webhooks المنتجات وخدمات `Salla/*`.
 - سكربت المتجر يقرأ معرّف المتجر من SDK سلة ثم يحمّل `tracker.js`.
 - تجديد التوكن عبر `RefreshSallaTokenJob`.
+- أداء المنتجات على `/products`؛ إن نقص الكتالوج أو بنود الطلب يُزامَنان عند الطلب عبر `SallaPerformanceBootstrap`.
 
 ### زد
 
@@ -143,7 +144,8 @@ Visitor → TrackingSession → PageViews + EventLogs
 - `POST /api/webhooks/zid` بـ Basic Auth.
 - الطلبات والمنتجات تُزامَن، وبنود الطلب في `order_items`.
 - `tracker.js` نفسه مع `data-platform="zid"`.
-- صفحة أداء المنتجات (`ZidProductPerformance`) خاصة بزد.
+- أداء المنتجات على `/zid/products` عبر نفس `ZidProductPerformance`.
+- `stores.logo_url` يُملأ من المنصة أو من شعار واجهة المتجر عند الحاجة.
 
 ### TikTok Ads
 
@@ -156,12 +158,15 @@ Visitor → TrackingSession → PageViews + EventLogs
 ```
 stores 1──N visitors
 stores 1──N tracking_sessions
+stores 1──N tracking_links
 stores 1──N orders
+stores 1──N products
 stores N──N users عبر store_user
 
 visitors 1──N tracking_sessions
 tracking_sessions 1──N page_views
 tracking_sessions 1──N event_logs
+tracking_sessions N──1 tracking_links (اختياري)
 orders N──1 tracking_sessions (اختياري)
 orders N──1 visitors (اختياري)
 
@@ -169,6 +174,11 @@ traffic_sources
 traffic_rules
 products 1── عبر external id ── order_items
 tiktok_connections على users
+
+users 1──1 subscriptions
+plans 1──N subscriptions
+users 1──N payments
+admin_audit_logs
 ```
 
 ## ملفات يرجع إليها عند التعديل
@@ -179,10 +189,16 @@ tiktok_connections على users
 | `app/Http/Controllers/Api/CollectController.php` | استقبال الجمع |
 | `app/Services/Tracking/SessionResolver.php` | زائر وجلسة ومشاهدات وأحداث |
 | `app/Services/Tracking/TrafficClassifier.php` | مصدر الزيارة ونوعها |
+| `app/Services/Tracking/TrackingLinkMatcher.php` | مطابقة معامل `tt` بروابط التتبع |
 | `app/Services/Tracking/OrderSessionLinker.php` | ربط الطلب |
 | `app/Services/Tracking/JourneyAttribution.php` | ملخص الرحلة |
+| `app/Services/Tracking/JourneyVisitPresenter.php` | صور الزيارات في رحلة الشراء |
 | `app/Services/Tracking/EntryUrlNormalizer.php` | الرابط الأساسي بعد حذف معلمات التتبع |
 | `app/Services/Tracking/MetricsCalculator.php` | أرقام الروابط. صف الزيارات يضيف الزوار والمشترين؛ صف TikTok يبقى على الرابط الخام |
-| `app/Services/Zid/ZidProductPerformance.php` | أرقام منتجات زد |
+| `app/Services/Tracking/VisitAccounting.php` | تفاعل وارتداد وزوار فريدون المشتركة بين الزيارات والمنتجات |
+| `app/Services/Zid/ZidProductPerformance.php` | أرقام أداء المنتجات لسلة وزد |
+| `app/Services/Zid/ProductInsightRules.php` | قواعد رؤى المنتجات |
+| `app/Services/Salla/SallaPerformanceBootstrap.php` | مزامنة كتالوج وبنود سلة عند الحاجة |
+| `app/Http/Controllers/Api/AdminBillingController.php` | مشتركون وخطط ومدفوعات وسجل تدقيق |
 | `tatabu-frontend/src/App.tsx` | مسارات اللوحة |
 | `tatabu-frontend/src/lib/api.ts` | عميل الواجهة |

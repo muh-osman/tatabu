@@ -16,7 +16,7 @@
 ## قبل أي تعديل سلوكي
 
 1. حدّد أي قرار في `docs/DECISIONS.md` يمسّه التغيير. لا تعكس قراراً صامتاً.
-2. إذا تغيّر رقم أو نسبة، عدّل `MetricsCalculator` أو `ZidProductPerformance` و`docs/METRICS.md` معاً، وأضف اختباراً يغطي الصيغة.
+2. إذا تغيّر رقم أو نسبة، عدّل `MetricsCalculator` أو `ZidProductPerformance` أو `VisitAccounting` و`docs/METRICS.md` معاً، وأضف اختباراً يغطي الصيغة.
 3. أضف سطراً في `docs/CHANGELOG.md`. انقل الطلب من `docs/REQUIREMENTS.md` إذا كان مسجلاً هناك.
 4. الإبقاء على العربية والإنجليزية: النصوص في `tatabu-frontend/src/lib/i18n/`، لا جمل ثابتة جديدة داخل الصفحات.
 
@@ -37,10 +37,11 @@
 |---|---|
 | حدث جديد من المتصفح | `public/tracker.js` ثم `CollectController` و`SessionResolver` |
 | مدة الجلسة أو مشاهدة الصفحة | `SessionResolver` والحد المقابل في `tracker.js` (30 دقيقة) |
-| مصدر الزيارة أو نوعها | قاعدة في `traffic_rules` إن كفت، وإلا `TrafficClassifier` |
+| مصدر الزيارة أو نوعها | قاعدة في `traffic_rules` إن كفت، وإلا `TrafficClassifier`؛ رابط التتبع عبر `TrackingLinkMatcher` قبل القواعد |
 | ربط طلب | `OrderSessionLinker` ثم `JourneyAttribution` |
 | رقم في جدول الروابط | `MetricsCalculator` فقط، ثم `docs/METRICS.md` |
-| منتج زد | `ZidProductPerformance` |
+| أداء منتج (سلة أو زد) | `ZidProductPerformance` و`ProductInsightRules`؛ مزامنة سلة عبر `SallaPerformanceBootstrap` |
+| فوترة المدير | `AdminBillingController` والجداول `plans` / `subscriptions` / `payments` |
 | دمج إعلان TikTok برابط | `TikTokUrlMatcher` و`TikTokCampaignMerger` |
 | صفحة لوحة | `src/pages` ومسار في `src/App.tsx` ودالة في `src/lib/api.ts` |
 | عزل المتجر | `ResolvesDashboardStore`. لا استعلام لوحة بلا `store_id` |

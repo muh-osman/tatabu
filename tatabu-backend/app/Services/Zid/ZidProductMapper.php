@@ -18,6 +18,7 @@ class ZidProductMapper
         }
 
         $resolvedStatus = $status ?? $this->status($payload);
+        $inventory = $this->inventory($payload);
 
         return Product::query()->updateOrCreate(
             [
@@ -32,6 +33,11 @@ class ZidProductMapper
                 'image_url' => $this->image($payload['images'] ?? null),
                 'url' => isset($payload['html_url']) ? (string) $payload['html_url'] : (isset($payload['url']) ? (string) $payload['url'] : null),
                 'status' => $resolvedStatus,
+                'inventory_quantity' => $inventory['quantity'],
+                'inventory_infinite' => $inventory['infinite'],
+                'cost' => $this->cost($payload),
+                'category_name' => $this->category($payload),
+                'has_description' => $this->hasDescription($payload),
             ]
         );
     }
@@ -125,6 +131,87 @@ class ZidProductMapper
         }
 
         return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array{quantity: ?int, infinite: bool}
+     */
+    protected function inventory(array $payload): array
+    {
+        if (($payload['is_infinite'] ?? false) === true) {
+            return ['quantity' => null, 'infinite' => true];
+        }
+
+        if (array_key_exists('quantity', $payload) && is_numeric($payload['quantity'])) {
+            return ['quantity' => max(0, (int) $payload['quantity']), 'infinite' => false];
+        }
+
+        if (is_array($payload['stocks'] ?? null)) {
+            $sum = 0;
+            $found = false;
+            foreach ($payload['stocks'] as $stock) {
+                if (is_array($stock) && is_numeric($stock['available_quantity'] ?? null)) {
+                    $sum += (int) $stock['available_quantity'];
+                    $found = true;
+                }
+            }
+            if ($found) {
+                return ['quantity' => max(0, $sum), 'infinite' => false];
+            }
+        }
+
+        return ['quantity' => null, 'infinite' => false];
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function cost(array $payload): ?float
+    {
+        foreach (['cost', 'cost_price', 'purchase_price'] as $key) {
+            if (isset($payload[$key]) && is_numeric($payload[$key])) {
+                return round((float) $payload[$key], 2);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function category(array $payload): ?string
+    {
+        $categories = $payload['categories'] ?? null;
+        if (! is_array($categories) || $categories === []) {
+            $categories = isset($payload['category']) ? [$payload['category']] : [];
+        }
+
+        $first = $categories[0] ?? null;
+        if (is_string($first) && $first !== '') {
+            return $first;
+        }
+        if (! is_array($first)) {
+            return null;
+        }
+
+        return $this->name($first['name'] ?? $first['title'] ?? null);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function hasDescription(array $payload): bool
+    {
+        foreach (['short_description', 'description'] as $key) {
+            $text = trim(strip_tags((string) ($this->name($payload[$key] ?? null) ?? '')));
+            if ($text !== '') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     protected function money(mixed $value): float

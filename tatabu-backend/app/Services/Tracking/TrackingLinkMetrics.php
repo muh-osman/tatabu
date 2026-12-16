@@ -1,0 +1,273 @@
+<?php
+
+namespace App\Services\Tracking;
+
+use App\Models\Order;
+use App\Models\Store;
+use App\Models\TrackingLink;
+use App\Models\TrackingSession;
+use Carbon\Carbon;
+use Illuminate\Support\Collection;
+
+class TrackingLinkMetrics
+{
+    public function __construct(
+        private TrackingLinkMatcher $links,
+        private VisitAccounting $accounting,
+    ) {}
+
+    /**
+     * @return array{summary: array<string, int|float>, data: list<array<string, mixed>>}
+     */
+    public function report(Store $store, string $from, string $to, string $status = 'all', ?string $query = null): array
+    {
+        [$fromAt, $toAt] = [
+            Carbon::parse($from)->startOfDay(),
+            Carbon::parse($to)->endOfDay(),
+        ];
+
+        $links = TrackingLink::query()
+            ->where('store_id', $store->id)
+            ->when($status === 'active', fn ($builder) => $builder->where('status', 'active'))
+            ->when($status === 'archived', fn ($builder) => $builder->where('status', 'archived'))
+            ->orderByDesc('id')
+            ->get();
+
+        if (filled($query)) {
+            $needle = mb_strtolower(trim((string) $query));
+            $links = $links->filter(function (TrackingLink $link) use ($needle) {
+                $url = mb_strtolower($this->links->appendCode($link->destination_url, $link->code));
+
+                return str_contains(mb_strtolower($link->name), $needle)
+                    || str_contains($url, $needle)
+                    || str_contains(rawurldecode($url), rawurldecode($needle));
+            })->values();
+        }
+
+        $stats = $this->stats($store, $links, $fromAt, $toAt);
+        $buyers = [];
+        $visitors = [];
+        $sales = 0.0;
+
+        $data = $links->map(function (TrackingLink $link) use ($stats, &$buyers, &$visitors, &$sales) {
+            $row = $stats[$link->id] ?? ['visitors' => [], 'buyers' => [], 'sales' => 0.0];
+            foreach ($row['visitors'] as $id => $_) {
+                $visitors[$id] = true;
+            }
+            foreach ($row['buyers'] as $id => $_) {
+                $buyers[$id] = true;
+            }
+            $sales += $row['sales'];
+            $unique = count($row['visitors']);
+
+            return [
+                'id' => $link->id,
+                'code' => $link->code,
+                'name' => $link->name,
+                'destination_url' => $link->destination_url,
+                'url' => $this->links->appendCode($link->destination_url, $link->code),
+                'status' => $link->status,
+                'created_at' => $link->created_at?->toIso8601String(),
+                'unique_visitors' => $unique,
+                'buyers' => count($row['buyers']),
+                'sales' => round($row['sales'], 2),
+                'conversion_rate' => $unique > 0 ? round((count($row['buyers']) / $unique) * 100, 2) : null,
+            ];
+        })->values()->all();
+
+        return [
+            'summary' => [
+                'link_count' => count($data),
+                'unique_visitors' => count($visitors),
+                'buyers' => count($buyers),
+                'sales' => round($sales, 2),
+            ],
+            'data' => $data,
+        ];
+    }
+
+    /**
+     * @param  Collection<int, TrackingLink>  $links
+     * @return array<int, array{visitors: array<int, true>, buyers: array<int, true>, sales: float}>
+     */
+    private function stats(Store $store, Collection $links, Carbon $fromAt, Carbon $toAt): array
+    {
+        $empty = [];
+        foreach ($links as $link) {
+            $empty[$link->id] = ['visitors' => [], 'buyers' => [], 'sales' => 0.0];
+        }
+        if ($links->isEmpty()) {
+            return $empty;
+        }
+
+        $sessions = TrackingSession::query()
+            ->where('store_id', $store->id)
+            ->whereIn('tracking_link_id', $links->pluck('id'))
+            ->whereBetween('started_at', [$fromAt, $toAt])
+            ->get(['id', 'visitor_id', 'tracking_link_id', 'started_at']);
+
+        foreach ($sessions as $session) {
+            $empty[(int) $session->tracking_link_id]['visitors'][(int) $session->visitor_id] = true;
+        }
+
+        $visitorIds = $sessions->pluck('visitor_id')->unique()->filter()->values();
+        if ($visitorIds->isEmpty()) {
+            return $empty;
+        }
+
+        $history = TrackingSession::query()
+            ->where('store_id', $store->id)
+            ->whereIn('visitor_id', $visitorIds)
+            ->where('started_at', '<=', $toAt->copy()->addDays(30))
+            ->where('started_at', '>=', $fromAt->copy()->subDays(30))
+            ->orderBy('started_at')
+            ->get(['id', 'visitor_id', 'tracking_link_id', 'started_at'])
+            ->groupBy('visitor_id');
+
+        $orders = Order::query()
+            ->where('store_id', $store->id)
+            ->whereIn('visitor_id', $visitorIds)
+            ->whereNotNull('ordered_at')
+            ->get(['id', 'visitor_id', 'ordered_at', 'total']);
+
+        $counted = [];
+        foreach ($orders as $order) {
+            $windowStart = $order->ordered_at->copy()->subDays(30);
+            $earliest = ($history->get($order->visitor_id) ?? collect())
+                ->first(fn (TrackingSession $session) => $session->started_at->betweenIncluded($windowStart, $order->ordered_at));
+
+            if (! $earliest?->tracking_link_id || ! isset($empty[$earliest->tracking_link_id])) {
+                continue;
+            }
+            if (! $earliest->started_at->betweenIncluded($fromAt, $toAt)) {
+                continue;
+            }
+            if (isset($counted[$order->id])) {
+                continue;
+            }
+            $counted[$order->id] = true;
+            $linkId = (int) $earliest->tracking_link_id;
+            $empty[$linkId]['buyers'][(int) $order->visitor_id] = true;
+            $empty[$linkId]['sales'] += (float) $order->total;
+        }
+
+        return $empty;
+    }
+
+    /**
+     * Behavior for one tracking link. Sessions are those carrying this link, not every visit to the destination page.
+     *
+     * @return array<string, mixed>
+     */
+    public function behavior(Store $store, TrackingLink $link, string $from, string $to): array
+    {
+        [$fromAt, $toAt] = [
+            Carbon::parse($from)->startOfDay(),
+            Carbon::parse($to)->endOfDay(),
+        ];
+        $url = $this->links->appendCode($link->destination_url, $link->code);
+        $sessions = TrackingSession::query()
+            ->where('store_id', $store->id)
+            ->where('tracking_link_id', $link->id)
+            ->whereBetween('started_at', [$fromAt, $toAt])
+            ->with(['eventLogs', 'pageViews'])
+            ->get();
+
+        $sessionIds = $sessions->pluck('id')->filter()->values();
+        $purchased = [];
+        $sameSessionOrders = 0;
+        if ($sessionIds->isNotEmpty()) {
+            $same = Order::query()
+                ->where('store_id', $store->id)
+                ->whereIn('tracking_session_id', $sessionIds)
+                ->get(['tracking_session_id']);
+            $sameSessionOrders = $same->count();
+            foreach ($same as $order) {
+                $purchased[(int) $order->tracking_session_id] = true;
+            }
+        }
+
+        $summary = $this->accounting->summarize($sessions, $purchased);
+        $cart = $sessions->filter(fn (TrackingSession $session) => $session->eventLogs->contains('type', 'add_to_cart'))->count();
+        $attributed = $this->attributedOrders($store, $link->id, $sessions, $fromAt, $toAt);
+        $visits = $summary['visits'];
+
+        return [
+            'entry_url' => $url,
+            'page_title' => $link->name,
+            'visits' => $visits,
+            'unique_visitors' => $summary['unique_visitors'],
+            'buyers' => $attributed['buyers'],
+            'sales' => $attributed['sales'],
+            'conversion_rate' => $summary['unique_visitors'] > 0
+                ? round(($attributed['buyers'] / $summary['unique_visitors']) * 100, 2)
+                : 0,
+            'bounce_count' => $summary['bounce'],
+            'bounce_rate' => $summary['bounce_rate'] ?? 0,
+            'stayed_10s' => $summary['stayed_10s'],
+            'scroll_50' => $summary['scroll_50'],
+            'engaged_count' => $summary['engaged'],
+            'engaged_rate' => $summary['engaged_rate'] ?? 0,
+            'whatsapp_clicks' => $summary['whatsapp'],
+            'add_to_cart' => $cart,
+            'checkout_reached' => $summary['checkout'],
+            'orders_same_session' => $sameSessionOrders,
+            'orders_30_days' => $attributed['orders'],
+            'orders' => $attributed['orders'],
+            'sources' => [],
+            'lcp_p75' => null,
+            'lcp_rating' => null,
+        ];
+    }
+
+    /**
+     * Same 30-day rule as the tracking-link table: the earliest session in the window must be this link and inside the report period.
+     *
+     * @param  Collection<int, TrackingSession>  $periodSessions
+     * @return array{orders: int, buyers: int, sales: float}
+     */
+    private function attributedOrders(Store $store, int $linkId, Collection $periodSessions, Carbon $fromAt, Carbon $toAt): array
+    {
+        $empty = ['orders' => 0, 'buyers' => 0, 'sales' => 0.0];
+        $visitorIds = $periodSessions->pluck('visitor_id')->unique()->filter()->values();
+        if ($visitorIds->isEmpty()) {
+            return $empty;
+        }
+
+        $history = TrackingSession::query()
+            ->where('store_id', $store->id)
+            ->whereIn('visitor_id', $visitorIds)
+            ->where('started_at', '<=', $toAt->copy()->addDays(30))
+            ->where('started_at', '>=', $fromAt->copy()->subDays(30))
+            ->orderBy('started_at')
+            ->get(['id', 'visitor_id', 'tracking_link_id', 'started_at'])
+            ->groupBy('visitor_id');
+
+        $orders = Order::query()
+            ->where('store_id', $store->id)
+            ->whereIn('visitor_id', $visitorIds)
+            ->whereNotNull('ordered_at')
+            ->get(['id', 'visitor_id', 'ordered_at', 'total']);
+
+        $buyers = [];
+        $count = 0;
+        $sales = 0.0;
+        foreach ($orders as $order) {
+            $windowStart = $order->ordered_at->copy()->subDays(30);
+            $earliest = ($history->get($order->visitor_id) ?? collect())
+                ->first(fn (TrackingSession $session) => $session->started_at->betweenIncluded($windowStart, $order->ordered_at));
+
+            if ((int) $earliest?->tracking_link_id !== $linkId) {
+                continue;
+            }
+            if (! $earliest->started_at->betweenIncluded($fromAt, $toAt)) {
+                continue;
+            }
+            $count++;
+            $buyers[(int) $order->visitor_id] = true;
+            $sales += (float) $order->total;
+        }
+
+        return ['orders' => $count, 'buyers' => count($buyers), 'sales' => round($sales, 2)];
+    }
+}

@@ -14,6 +14,10 @@ class TrafficClassifier
 
     public const TYPE_UNSPECIFIED = 'unspecified';
 
+    public const TRACKING_LINK_METHOD = 'tracking_link';
+
+    public const TRACKING_LINK_SOURCE = 'رابط تتبع';
+
     /** @var list<string> */
     private const SENSITIVE_PARAMS = [
         'email',

@@ -1,12 +1,18 @@
 import { useQuery } from '@tanstack/react-query'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AppLayout } from '@/components/layout/AppLayout'
+import { AdminAuditPage } from '@/pages/AdminAuditPage'
+import { AdminPaymentsPage } from '@/pages/AdminPaymentsPage'
+import { AdminPlansPage } from '@/pages/AdminPlansPage'
 import { AdminRulesPage } from '@/pages/AdminRulesPage'
+import { AdminSubscriberPage } from '@/pages/AdminSubscriberPage'
+import { AdminSubscribersPage } from '@/pages/AdminSubscribersPage'
 import { AdminVisitsPage } from '@/pages/AdminVisitsPage'
 import { CampaignReportPage } from '@/pages/CampaignPerformancePage'
 import { ComingSoonPage, PlatformComingSoonPage } from '@/pages/ComingSoonPage'
 import { CustomerJourneyDetailPage, CustomerJourneyPage } from '@/pages/CustomerJourneyPage'
 import { EntryLinksPage } from '@/pages/EntryLinksPage'
+import { TrackingLinksPage } from '@/pages/TrackingLinksPage'
 import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage'
 import { FaqPage } from '@/pages/FaqPage'
 import { ContactPage } from '@/pages/ContactPage'
@@ -61,11 +67,13 @@ export default function App() {
         <Route path="campaigns" element={<Navigate to="/entry-links" replace />} />
         <Route path="campaigns/report" element={<NeedStoreGate platform="salla"><CampaignReportPage /></NeedStoreGate>} />
         <Route path="entry-links" element={<NeedStoreGate platform="salla"><EntryLinksPage /></NeedStoreGate>} />
+        <Route path="tracking-links" element={<NeedStoreGate platform="salla"><TrackingLinksPage /></NeedStoreGate>} />
         <Route path="zid/orders" element={<NeedStoreGate platform="zid"><CustomerJourneyPage /></NeedStoreGate>} />
         <Route path="zid/orders/:orderId" element={<NeedStoreGate platform="zid"><CustomerJourneyDetailPage /></NeedStoreGate>} />
         <Route path="zid/campaigns" element={<Navigate to="/zid/entry-links" replace />} />
         <Route path="zid/campaigns/report" element={<NeedStoreGate platform="zid"><CampaignReportPage /></NeedStoreGate>} />
         <Route path="zid/entry-links" element={<NeedStoreGate platform="zid"><EntryLinksPage /></NeedStoreGate>} />
+        <Route path="zid/tracking-links" element={<NeedStoreGate platform="zid"><TrackingLinksPage /></NeedStoreGate>} />
         <Route path="zid/products" element={<NeedStoreGate platform="zid"><ProductsPage /></NeedStoreGate>} />
         <Route path="settings" element={<Navigate to="/settings/store" replace />} />
         <Route path="settings/store" element={<StoreConnectPage />} />
@@ -78,8 +86,13 @@ export default function App() {
         <Route path="platforms/:id" element={<PlatformComingSoonPage />} />
         <Route path="ad-campaigns" element={<ComingSoonAdCampaigns />} />
         <Route path="offline-sales" element={<ComingSoonOffline />} />
-        <Route path="products" element={<ComingSoonProducts />} />
+        <Route path="products" element={<NeedStoreGate platform="salla"><ProductsPage /></NeedStoreGate>} />
         <Route path="invalid-clicks" element={<ComingSoonClicks />} />
+        <Route path="admin/subscribers" element={<RequireAdmin><AdminSubscribersPage /></RequireAdmin>} />
+        <Route path="admin/subscribers/:id" element={<RequireAdmin><AdminSubscriberPage /></RequireAdmin>} />
+        <Route path="admin/plans" element={<RequireAdmin><AdminPlansPage /></RequireAdmin>} />
+        <Route path="admin/payments" element={<RequireAdmin><AdminPaymentsPage /></RequireAdmin>} />
+        <Route path="admin/audit" element={<RequireAdmin><AdminAuditPage /></RequireAdmin>} />
         <Route path="admin/visits" element={<RequireAdmin><AdminVisitsPage /></RequireAdmin>} />
         <Route path="admin/rules" element={<RequireAdmin><AdminRulesPage /></RequireAdmin>} />
       </Route>
@@ -107,12 +120,6 @@ function ComingSoonOffline() {
   const { lang } = usePublicLang()
   const t = getSettingsCopy(lang)
   return <ComingSoonPage title={t.comingSoonOfflineTitle} description={t.comingSoonOfflineDesc} />
-}
-
-function ComingSoonProducts() {
-  const { lang } = usePublicLang()
-  const t = getSettingsCopy(lang)
-  return <ComingSoonPage title={t.comingSoonProductsTitle} description={t.comingSoonProductsDesc} />
 }
 
 function ComingSoonClicks() {

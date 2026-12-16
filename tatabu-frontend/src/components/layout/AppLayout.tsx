@@ -1,7 +1,7 @@
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ChevronDown, ClipboardCheck, LogOut, Link2, Megaphone, Route, Settings2, Shield, ShieldAlert, ShoppingBag, SlidersHorizontal, Store as StoreIcon, type LucideIcon } from 'lucide-react'
+import { ChevronDown, ClipboardCheck, CreditCard, LogOut, Link2, Megaphone, Package, Route, ScrollText, Settings2, Shield, ShieldAlert, ShoppingBag, SlidersHorizontal, Store as StoreIcon, Users, type LucideIcon } from 'lucide-react'
 import { BrandLogo } from '@/components/BrandLogo'
 import { IntegrationLogo } from '@/components/integrations/IntegrationLogos'
 import { api, clearAuth, getSallaStoreId, getZidStoreId, pickSallaStore, pickZidStore, setStoreId, setZidStoreId, type Store } from '@/lib/api'
@@ -78,9 +78,9 @@ export function AppLayout() {
     () => [
       { to: '/orders', label: t.customerJourney, icon: Route, prefixMatch: true },
       { to: '/entry-links', label: t.visits, icon: Link2, extraActivePrefixes: ['/campaigns/report'] },
+      { to: '/products', label: t.productPerformance, icon: ShoppingBag },
       { to: '/ad-campaigns', label: t.adCampaigns, icon: Megaphone, comingSoon: true },
       { to: '/offline-sales', label: t.offlineSales, icon: StoreIcon, comingSoon: true },
-      { to: '/products', label: t.productPerformance, icon: ShoppingBag, comingSoon: true },
       { to: '/invalid-clicks', label: t.invalidClicks, icon: ShieldAlert, comingSoon: true },
     ],
     [t],
@@ -110,6 +110,10 @@ export function AppLayout() {
 
   const adminLinks: NavItem[] = useMemo(
     () => [
+      { to: '/admin/subscribers', label: t.adminSubscribers, icon: Users, prefixMatch: true },
+      { to: '/admin/plans', label: t.adminPlans, icon: Package },
+      { to: '/admin/payments', label: t.adminPayments, icon: CreditCard },
+      { to: '/admin/audit', label: t.adminAudit, icon: ScrollText },
       { to: '/admin/visits', label: t.adminVisits, icon: ClipboardCheck },
       { to: '/admin/rules', label: t.adminRules, icon: SlidersHorizontal },
     ],

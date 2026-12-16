@@ -8,5 +8,6 @@ export default defineConfig({
         alias: {
             '@': path.resolve(__dirname, './src'),
         },
+        extensions: ['.tsx', '.ts', '.jsx', '.mjs', '.mts', '.js', '.json'],
     },
 });

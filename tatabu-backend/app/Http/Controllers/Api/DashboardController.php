@@ -5,7 +5,10 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Concerns\ResolvesDashboardStore;
 use App\Http\Controllers\Controller;
 use App\Models\Order;
+use App\Models\Product;
+use App\Services\Stores\StoreLogo;
 use App\Services\Tracking\JourneyAttribution;
+use App\Services\Tracking\JourneyVisitPresenter;
 use App\Services\Tracking\MetricsCalculator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -15,7 +18,11 @@ class DashboardController extends Controller
 {
     use ResolvesDashboardStore;
 
-    public function __construct(protected MetricsCalculator $metrics) {}
+    public function __construct(
+        protected MetricsCalculator $metrics,
+        protected JourneyVisitPresenter $visitPages,
+        protected StoreLogo $storeLogo,
+    ) {}
 
     public function orders(Request $request): JsonResponse
     {
@@ -79,7 +86,7 @@ class DashboardController extends Controller
         $order = Order::query()
             ->where('store_id', $store->id)
             ->where('id', $orderId)
-            ->with(['visitor.trackingSessions.pageViews', 'visitor.trackingSessions.eventLogs'])
+            ->with(['store', 'visitor.trackingSessions.pageViews', 'visitor.trackingSessions.eventLogs'])
             ->firstOrFail();
 
         $sessions = JourneyAttribution::sessionsForOrder($order)
@@ -87,15 +94,25 @@ class DashboardController extends Controller
             ->values();
 
         $presented = $this->presentOrder($order, $sessions);
+        $pageIndex = $this->visitPages->index(Product::query()
+            ->where('store_id', $store->id)
+            ->get(['external_product_id', 'name', 'image_url', 'url']));
+        $storeName = $order->store?->name;
 
         return response()->json([
             'order' => $presented,
-            'sessions' => $sessions->map(function ($session, int $index) use ($order) {
+            'store_logo_url' => $this->storeLogo->url($store),
+            'sessions' => $sessions->map(function ($session, int $index) use ($order, $pageIndex, $storeName) {
+                $page = $this->visitPages->describe($session, $storeName, $pageIndex);
+
                 return [
                     'id' => $session->id,
                     'session_id' => $session->session_id,
                     'session_number' => $index + 1,
                     'entry_url' => $session->entry_url,
+                    'page_title' => $page['page_title'],
+                    'product_image_url' => $page['product_image_url'],
+                    'is_product' => $page['is_product'],
                     'started_at' => $session->started_at->toIso8601String(),
                     'ended_at' => $session->ended_at?->toIso8601String(),
                     'duration_seconds' => $session->durationSeconds(),
@@ -179,7 +196,7 @@ class DashboardController extends Controller
         $validated = $request->validate([
             'from' => ['required', 'date'],
             'to' => ['required', 'date', 'after_or_equal:from'],
-            'sort_by' => ['nullable', 'in:visits,last_visit_at,orders,conversion_rate,engaged_rate,sales'],
+            'sort_by' => ['nullable', 'in:visits,unique_visitors,buyers,last_visit_at,last_purchase_at,orders,conversion_rate,engaged_rate,sales'],
             'sort_dir' => ['nullable', 'in:asc,desc'],
             'page' => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', 'in:10,25,50,100'],

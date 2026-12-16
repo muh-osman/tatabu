@@ -247,6 +247,10 @@ class ZidIntegrationTest extends TestCase
                 'html_url' => 'https://demo.zid.store/products/headphones',
                 'is_published' => true,
                 'images' => [],
+                'quantity' => 4,
+                'cost' => 12.5,
+                'categories' => [['name' => ['ar' => 'سماعات']]],
+                'short_description' => ['ar' => '<p>وصف السماعة</p>'],
             ],
         ])->assertOk();
 
@@ -255,7 +259,11 @@ class ZidIntegrationTest extends TestCase
             'external_product_id' => 'prod-9',
             'name' => 'سماعة',
             'status' => 'published',
+            'inventory_quantity' => 4,
+            'category_name' => 'سماعات',
+            'has_description' => true,
         ]);
+        $this->assertEquals(12.5, (float) Product::query()->where('external_product_id', 'prod-9')->value('cost'));
 
         $this->withBasicAuth('zid-user', 'zid-pass')->postJson('/api/webhooks/zid', [
             'event' => 'product.delete',
@@ -431,11 +439,12 @@ class ZidIntegrationTest extends TestCase
         $response->assertOk();
         $row = $response->json('data.0');
         $this->assertSame('سماعة', $row['name']);
-        $this->assertSame(1, $row['views']);
-        $this->assertSame(1, $row['interactions']);
+        $this->assertSame(1, $row['visits']);
+        $this->assertSame(1, $row['unique_visitors']);
         $this->assertSame(1, $row['add_to_cart']);
-        $this->assertSame(2, $row['purchases']);
-        $this->assertSame('https://demo.zid.store/?utm_source=tiktok', $row['top_source']['entry_url']);
+        $this->assertSame(2, $row['quantity_sold']);
+        $this->assertEquals(100, $row['sales']);
+        $this->assertSame(1, $row['buyers']);
     }
 
     private function fakeZid(): void

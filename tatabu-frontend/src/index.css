@@ -29,6 +29,12 @@ body {
   font-variant-numeric: lining-nums;
 }
 
+button:not(:disabled),
+input:where([type='button'], [type='submit'], [type='reset']):not(:disabled),
+[role='button']:not([aria-disabled='true']) {
+  cursor: pointer;
+}
+
 html {
   scroll-behavior: smooth;
 }
