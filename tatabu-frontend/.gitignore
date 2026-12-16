@@ -14,6 +14,10 @@ dist-ssr
 .env
 .env.production
 
+# Accidental emit next to TypeScript sources (Vite uses noEmit)
+src/**/*.js
+!vite.config.js
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
