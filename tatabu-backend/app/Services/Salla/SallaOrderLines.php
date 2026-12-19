@@ -33,13 +33,20 @@ class SallaOrderLines
                 ? $this->money($row['amounts']['total'])
                 : (array_key_exists('total', $row) ? $this->money($row['total']) : $unit * $quantity);
 
+            $returnedQty = $this->returnedQuantity($row);
+            $returnedTotal = array_key_exists('returned_total', $row) || array_key_exists('refunded_amount', $row)
+                ? $this->money($row['returned_total'] ?? $row['refunded_amount'] ?? 0)
+                : ($returnedQty > 0 ? round($unit * $returnedQty, 2) : 0.0);
+
             $items[] = [
                 'external_product_id' => $externalId,
                 'name' => $this->name($row['name'] ?? $product['name'] ?? null),
                 'sku' => isset($row['sku']) ? (string) $row['sku'] : (isset($product['sku']) ? (string) $product['sku'] : null),
                 'quantity' => $quantity,
+                'returned_quantity' => min($quantity, $returnedQty),
                 'unit_price' => $unit,
                 'total' => $total,
+                'returned_total' => $returnedTotal,
                 'image_url' => $this->image($product),
                 'url' => is_string($product['url'] ?? null) ? $product['url'] : null,
             ];
@@ -76,6 +83,20 @@ class SallaOrderLines
         }
 
         return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     */
+    protected function returnedQuantity(array $row): int
+    {
+        foreach (['returned_quantity', 'quantity_returned', 'refunded_quantity', 'reversed_quantity'] as $key) {
+            if (isset($row[$key]) && is_numeric($row[$key])) {
+                return max(0, (int) $row[$key]);
+            }
+        }
+
+        return 0;
     }
 
     protected function money(mixed $value): float

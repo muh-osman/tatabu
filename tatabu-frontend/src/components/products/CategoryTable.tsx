@@ -1,59 +1,47 @@
-import type { ProductPerformanceRow } from '@/lib/api'
+import type { ProductCategoryRow } from '@/lib/api'
 import type { ProductsCopy } from '@/lib/i18n/dashboardCopy'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { formatCurrency, formatNumber, formatPercent } from '@/lib/utils'
+import { formatNumber, formatPercent, formatProductPrice } from '@/lib/utils'
 
 export function CategoryTable({
   rows,
   copy,
   onOpen,
 }: {
-  rows: ProductPerformanceRow[]
+  rows: ProductCategoryRow[]
   copy: ProductsCopy
   onOpen: (category: string) => void
 }) {
-  const groups = new Map<string, ProductPerformanceRow[]>()
-  for (const row of rows) {
-    const name = row.category_name || ''
-    groups.set(name, [...(groups.get(name) ?? []), row])
-  }
-  const categories = [...groups.entries()].sort((a, b) => b[1].length - a[1].length)
-
   return (
     <div className="overflow-x-auto rounded-2xl border bg-white">
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>{copy.category}</TableHead>
-            <TableHead>{copy.productsCount}</TableHead>
-            <TableHead>{copy.visitors}</TableHead>
-            <TableHead>{copy.buyers}</TableHead>
-            <TableHead>{copy.conversion}</TableHead>
-            <TableHead>{copy.sales}</TableHead>
+            <TableHead className="whitespace-nowrap">{copy.category}</TableHead>
+            <TableHead className="whitespace-nowrap text-end">{copy.productsCount}</TableHead>
+            <TableHead className="whitespace-nowrap text-end">{copy.visitors}</TableHead>
+            <TableHead className="whitespace-nowrap text-end">{copy.buyers}</TableHead>
+            <TableHead className="whitespace-nowrap text-end">{copy.conversion}</TableHead>
+            <TableHead className="whitespace-nowrap text-end">{copy.sales}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {categories.length === 0 ? (
+          {rows.length === 0 ? (
             <TableRow><TableCell colSpan={6}>{copy.noResults}</TableCell></TableRow>
-          ) : categories.map(([name, items]) => {
-            const visitors = items.reduce((sum, item) => sum + item.unique_visitors, 0)
-            const buyers = items.reduce((sum, item) => sum + item.buyers, 0)
-            const sales = items.reduce((sum, item) => sum + item.sales, 0)
-            return (
-              <TableRow key={name || 'none'}>
-                <TableCell>
-                  <button type="button" className="font-medium hover:underline" onClick={() => onOpen(name)}>
-                    {name || copy.uncategorized}
-                  </button>
-                </TableCell>
-                <TableCell>{formatNumber(items.length)}</TableCell>
-                <TableCell>{formatNumber(visitors)}</TableCell>
-                <TableCell>{formatNumber(buyers)}</TableCell>
-                <TableCell>{formatPercent(visitors > 0 ? (buyers / visitors) * 100 : null, 0)}</TableCell>
-                <TableCell>{formatCurrency(sales)}</TableCell>
-              </TableRow>
-            )
-          })}
+          ) : rows.map((row) => (
+            <TableRow key={row.name}>
+              <TableCell>
+                <button type="button" className="font-medium hover:underline" onClick={() => onOpen(row.name)}>
+                  {row.name || copy.uncategorized}
+                </button>
+              </TableCell>
+              <TableCell className="text-end tabular-nums">{formatNumber(row.products_count)}</TableCell>
+              <TableCell className="text-end tabular-nums">{formatNumber(row.unique_visitors)}</TableCell>
+              <TableCell className="text-end tabular-nums">{formatNumber(row.buyers)}</TableCell>
+              <TableCell className="text-end tabular-nums">{formatPercent(row.conversion_rate, 0)}</TableCell>
+              <TableCell className="text-end tabular-nums">{formatProductPrice(row.sales, 'SAR')}</TableCell>
+            </TableRow>
+          ))}
         </TableBody>
       </Table>
     </div>

@@ -4,9 +4,14 @@ namespace App\Services\Salla;
 
 use App\Models\Product;
 use App\Models\Store;
+use App\Services\Catalog\ProductCategorySync;
 
 class SallaProductMapper
 {
+    public function __construct(
+        private readonly ProductCategorySync $categories,
+    ) {}
+
     /**
      * @param  array<string, mixed>  $payload
      */
@@ -19,7 +24,7 @@ class SallaProductMapper
 
         $inventory = $this->inventory($payload);
 
-        return Product::query()->updateOrCreate(
+        $product = Product::query()->updateOrCreate(
             [
                 'store_id' => $store->id,
                 'external_product_id' => $externalId,
@@ -39,6 +44,10 @@ class SallaProductMapper
                 'has_description' => $this->hasDescription($payload),
             ]
         );
+
+        $this->categories->syncProduct($store, $product, $payload);
+
+        return $product->fresh();
     }
 
     public function markDeleted(Store $store, array $payload): void
@@ -100,7 +109,11 @@ class SallaProductMapper
      */
     protected function status(array $payload): string
     {
-        $status = strtolower((string) ($payload['status'] ?? 'sale'));
+        if (! array_key_exists('status', $payload) || $payload['status'] === null || $payload['status'] === '') {
+            return 'unknown';
+        }
+
+        $status = strtolower((string) $payload['status']);
 
         return match ($status) {
             'hidden', 'unpublished', 'draft' => 'unpublished',

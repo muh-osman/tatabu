@@ -113,6 +113,15 @@ class SallaProductPerformanceTest extends TestCase
         $response->assertOk();
         $response->assertJsonPath('data.0.quantity_sold', 2);
         $response->assertJsonPath('data.0.sales', 120);
+
+        $this->webhook('order.cancelled', 44002, [
+            'id' => 900,
+            'status' => ['slug' => 'canceled'],
+        ]);
+
+        $cancelled = $this->getJson('/api/products', ['X-Store-Id' => $store->id])->assertOk();
+        $cancelled->assertJsonPath('data.0.quantity_sold', 0);
+        $this->assertSame(1, OrderItem::query()->count());
     }
 
     public function test_products_page_pulls_the_catalog_when_the_store_has_none(): void

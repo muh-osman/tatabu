@@ -14,16 +14,20 @@ class OrderItem extends Model
         'name',
         'sku',
         'quantity',
+        'returned_quantity',
         'unit_price',
         'total',
+        'returned_total',
     ];
 
     protected function casts(): array
     {
         return [
             'quantity' => 'integer',
+            'returned_quantity' => 'integer',
             'unit_price' => 'decimal:2',
             'total' => 'decimal:2',
+            'returned_total' => 'decimal:2',
         ];
     }
 

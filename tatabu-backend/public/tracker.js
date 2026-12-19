@@ -318,9 +318,14 @@
   }
 
   function trackEvent(type, meta) {
-    if (sentEvents[type]) return;
-    sentEvents[type] = true;
-    send({ type: 'event', event_type: type, meta: meta || null });
+    var payload = meta && typeof meta === 'object' ? meta : {};
+    if (!payload.url) payload.url = location.href;
+    var key = type;
+    if (type === 'add_to_cart' && payload.product_id) key = type + ':' + payload.product_id;
+    if ((type === 'scroll_50' || type === 'whatsapp_click') && payload.url) key = type + ':' + payload.url;
+    if (sentEvents[key]) return;
+    sentEvents[key] = true;
+    send({ type: 'event', event_type: type, meta: payload });
   }
 
   function trackPageView() {

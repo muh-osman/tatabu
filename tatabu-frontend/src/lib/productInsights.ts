@@ -1,28 +1,42 @@
 import type { ProductInsightRules, ProductPerformanceRow } from '@/lib/api'
 
 export const CARD_ORDER = [
-  'count', 'qty', 'sales', 'inventory', 'categories',
-  'out', 'low', 'up', 'down', 'dead', 'hidden', 'nosale', 'noview', 'lowconv', 'cart', 'photo', 'title', 'desc', 'cost',
-  'high', 'smallhigh', 'weak', 'nocart', 'cartweak', 'bounce', 'visup', 'visdown', 'empty',
+  'count', 'categories', 'empty', 'out', 'hidden', 'noview', 'lowconv', 'cart',
+  'up', 'visup', 'down', 'high', 'smallhigh', 'weak', 'bounce',
 ] as const
 
-export const METRIC_CARDS = new Set(['count', 'qty', 'sales', 'inventory', 'categories'])
+export const METRIC_CARDS = new Set(['count', 'categories'])
+
+export const CARD_KINDS: Record<(typeof CARD_ORDER)[number], 'metric' | 'alert' | 'growth' | 'decline' | 'performance' | 'opportunity' | 'behavior'> = {
+  count: 'metric',
+  categories: 'metric',
+  empty: 'alert',
+  out: 'alert',
+  hidden: 'alert',
+  noview: 'alert',
+  lowconv: 'alert',
+  cart: 'alert',
+  up: 'growth',
+  visup: 'growth',
+  down: 'decline',
+  high: 'performance',
+  smallhigh: 'opportunity',
+  weak: 'decline',
+  bounce: 'behavior',
+}
 
 export const DEFAULT_COLUMNS = [
-  'published', 'last_view_at', 'last_purchase_at', 'price', 'inventory_quantity', 'sold_window',
+  'price', 'add_to_cart', 'buyers', 'sales', 'conversion_rate', 'quantity_sold', 'sold_window',
+  'published', 'inventory_quantity', 'last_view_at', 'last_purchase_at',
+  'unique_visitors', 'bounce_rate', 'engaged_rate', 'add_to_cart_rate',
 ]
 
-export const COLUMN_KEYS = [
-  ...DEFAULT_COLUMNS,
-  'unique_visitors', 'visits', 'add_to_cart', 'add_to_cart_rate', 'buyers', 'quantity_sold',
-  'conversion_rate', 'sales', 'revenue_per_visitor', 'bounce_rate', 'engaged_rate', 'trend',
-  'prior_quantity', 'recent_quantity', 'cost', 'cost_value', 'retail_value', 'cover_days', 'category_name',
-]
+export const COLUMN_KEYS = [...DEFAULT_COLUMNS]
 
 export const SORT_KEYS = [
   'unique_visitors', 'add_to_cart', 'buyers', 'conversion_rate', 'sales', 'quantity_sold',
-  'add_to_cart_rate', 'revenue_per_visitor', 'last_view_at', 'last_purchase_at', 'price',
-  'inventory_quantity', 'sold_window', 'trend',
+  'add_to_cart_rate', 'last_view_at', 'last_purchase_at', 'price',
+  'inventory_quantity', 'sold_window',
 ] as const
 
 export type SortKey = (typeof SORT_KEYS)[number]
@@ -93,67 +107,36 @@ export const DEFAULT_RULES: ProductInsightRules = {
   bounceMin: 50,
 }
 
-const CARDS_KEY = 'tatabu.products.cards'
-const COLUMNS_KEY = 'tatabu.products.columns'
-
-export function loadCardOrder(): string[] {
-  return mergeKnown(readList(CARDS_KEY), [...CARD_ORDER])
-}
-
-export function saveCardOrder(order: string[]) {
-  localStorage.setItem(CARDS_KEY, JSON.stringify(order))
-}
-
-export function loadColumns(): string[] {
-  const stored = readList(COLUMNS_KEY)
-  const known = stored.filter((key) => COLUMN_KEYS.includes(key))
-  return known.length > 0 ? known : [...DEFAULT_COLUMNS]
-}
-
-export function saveColumns(columns: string[]) {
-  localStorage.setItem(COLUMNS_KEY, JSON.stringify(columns))
-}
-
 export function applyProductFilters(
   rows: ProductPerformanceRow[],
   search: string,
-  stock: 'all' | 'in' | 'out',
-  category: string,
+  _stock: 'all' | 'in' | 'out' = 'all',
+  category = '',
 ) {
   const query = search.trim().toLowerCase()
   return rows.filter((row) => {
     if (query) {
-      const haystack = [row.name, row.sku, row.url].filter(Boolean).join(' ').toLowerCase()
+      const haystack = [row.name, row.sku, row.url, ...(row.category_names ?? [])].filter(Boolean).join(' ').toLowerCase()
       if (!haystack.includes(query)) return false
     }
-    if (stock === 'in' && !inStock(row)) return false
-    if (stock === 'out' && !outOfStock(row)) return false
-    if (category && (row.category_name ?? '') !== category) return false
+    if (category && !(row.category_names ?? [row.category_name]).includes(category)) return false
     return true
   })
 }
 
 export function rowsForCard(rows: ProductPerformanceRow[], card: string) {
-  if (!card || card === 'categories') return rows
+  if (!card || card === 'categories' || card === 'count') return rows
   return rows.filter((row) => row.matches.includes(card))
 }
 
 export function cardValue(card: string, rows: ProductPerformanceRow[], categoryCount: number): number | null {
   if (card === 'categories') return categoryCount
-  const matched = rows.filter((row) => row.matches.includes(card))
-  if (card === 'qty') return matched.reduce((sum, row) => sum + row.quantity_sold, 0)
-  if (card === 'sales') return matched.reduce((sum, row) => sum + row.sales, 0)
-  if (card === 'inventory') {
-    const finite = matched.filter((row) => row.inventory_quantity != null)
-    if (finite.length === 0) return null
-    return finite.reduce((sum, row) => sum + (row.inventory_quantity ?? 0), 0)
-  }
-  if (card === 'count') return matched.length
-  return matched.length
+  if (card === 'count') return rows.filter((row) => row.published).length
+  return rows.filter((row) => row.matches.includes(card)).length
 }
 
 export function categoryNames(rows: ProductPerformanceRow[]) {
-  return [...new Set(rows.map((row) => row.category_name).filter((name): name is string => Boolean(name)))].sort()
+  return [...new Set(rows.flatMap((row) => row.category_names?.length ? row.category_names : (row.category_name ? [row.category_name] : [])))].sort()
 }
 
 export function sortProducts(rows: ProductPerformanceRow[], key: SortKey, direction: number) {
@@ -180,24 +163,8 @@ function sortValue(row: ProductPerformanceRow, key: SortKey): number | null {
   return typeof value === 'number' ? value : null
 }
 
-function inStock(row: ProductPerformanceRow) {
-  return row.inventory_infinite || (row.inventory_quantity != null && row.inventory_quantity > 0)
-}
-
-function outOfStock(row: ProductPerformanceRow) {
-  return !row.inventory_infinite && row.inventory_quantity === 0
-}
-
-function readList(key: string): string[] {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(key) ?? '')
-    return Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string') : []
-  } catch {
-    return []
-  }
-}
-
-function mergeKnown(stored: string[], known: string[]) {
-  const order = stored.filter((key) => known.includes(key))
-  return [...order, ...known.filter((key) => !order.includes(key))]
+export function shortProductName(name: string, limit = 30) {
+  const trimmed = name.trim()
+  if (trimmed.length <= limit) return trimmed
+  return `${trimmed.slice(0, limit)}...`
 }

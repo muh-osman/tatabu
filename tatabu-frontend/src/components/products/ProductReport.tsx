@@ -1,15 +1,18 @@
 import { Fragment, useMemo, useState } from 'react'
 import type { ProductChartPoint, ProductReport as ProductReportData } from '@/lib/api'
 import type { ProductsCopy } from '@/lib/i18n/dashboardCopy'
-import { METRIC_CARDS } from '@/lib/productInsights'
 import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
 import { Select } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { formatCurrency, formatDate, formatNumber, formatPercent } from '@/lib/utils'
+import { InfoTip } from '@/components/InfoTip'
+import { cn, formatNumber, formatPercent, formatProductPrice } from '@/lib/utils'
+import type { PublicLang } from '@/lib/publicLang'
 
 const RANGES = [7, 30, 90, 180, 365] as const
 type RangeDays = (typeof RANGES)[number]
 type ChartMetric = keyof ProductsCopy['chartMetrics']
+const FUNNEL_COLORS = ['#00a6e8', '#2879f5', '#6558f5', '#00b5a8', '#f59b00', '#f56b00', '#f91b58', '#00a63c']
 
 export function ProductReport({
   report,
@@ -18,29 +21,24 @@ export function ProductReport({
 }: {
   report: ProductReportData
   copy: ProductsCopy
+  lang?: PublicLang
   onBack: () => void
 }) {
   const [metric, setMetric] = useState<ChartMetric>('quantity_sold')
-  const [days, setDays] = useState<RangeDays>(180)
+  const [days, setDays] = useState<RangeDays>(30)
   const [openSource, setOpenSource] = useState<string | null>(null)
+  const [view, setView] = useState<'sources' | 'behavior'>('sources')
   const product = report.product
   const points = useMemo(() => report.chart.slice(-days), [report.chart, days])
-  const opportunities = product.matches.filter((card) => !METRIC_CARDS.has(card))
+  const visits = report.behavior.visits ?? 0
+  const engaged = report.behavior.engaged_count ?? 0
+  const bounced = report.behavior.bounce_count ?? Math.max(0, visits - engaged)
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="outline" size="sm" onClick={onBack}>{copy.backToProducts}</Button>
         <h2 className="text-lg font-bold">{product.name || copy.unnamedProduct}</h2>
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <Metric label={copy.columns.inventory_quantity} value={stockLabel(product.inventory_quantity, product.inventory_infinite, copy)} />
-        <Metric label={copy.columns.quantity_sold} value={formatNumber(product.quantity_sold)} />
-        <Metric label={copy.columns.price} value={formatCurrency(product.price)} />
-        <Metric label={copy.columns.last_purchase_at} value={formatDate(product.last_purchase_at)} />
-        <Metric label={copy.columns.published} value={product.published ? copy.visible : copy.hidden} />
-        <Metric label={copy.soldWindow} value={formatNumber(product.sold_window)} />
       </div>
 
       <section className="rounded-2xl border bg-white p-4">
@@ -58,98 +56,133 @@ export function ProductReport({
         <Chart points={points} metric={metric} empty={copy.noChart} />
       </section>
 
-      <section className="rounded-2xl border bg-white p-4">
-        <h3 className="mb-3 font-semibold">{copy.sourcesTitle}</h3>
-        <div className="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{copy.source}</TableHead>
-                <TableHead>{copy.visitors}</TableHead>
-                <TableHead>{copy.visits}</TableHead>
-                <TableHead>{copy.buyers}</TableHead>
-                <TableHead>{copy.conversion}</TableHead>
-                <TableHead>{copy.sales}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {report.sources.length === 0 ? (
-                <TableRow><TableCell colSpan={6}>—</TableCell></TableRow>
-              ) : report.sources.map((source) => {
-                const key = source.source ?? ''
-                const open = openSource === key
-                return (
-                  <Fragment key={key || 'unknown'}>
-                    <TableRow>
-                      <TableCell>
-                        <button type="button" className="font-medium" onClick={() => setOpenSource(open ? null : key)}>
-                          {source.source || copy.unknownSource} {source.children.length > 0 ? (open ? '▴' : '▾') : ''}
-                        </button>
-                      </TableCell>
-                      <TableCell>{formatNumber(source.unique_visitors)}</TableCell>
-                      <TableCell>{formatNumber(source.visits)}</TableCell>
-                      <TableCell>{formatNumber(source.buyers)}</TableCell>
-                      <TableCell>{formatPercent(source.conversion_rate, 0)}</TableCell>
-                      <TableCell>{formatCurrency(source.sales)}</TableCell>
-                    </TableRow>
-                    {open ? source.children.map((child) => (
-                      <TableRow key={`${key}-${child.name}`}>
-                        <TableCell className="ps-8 text-[var(--color-muted-foreground)]">{childLabel(child.name, copy)}</TableCell>
-                        <TableCell>{formatNumber(child.unique_visitors)}</TableCell>
-                        <TableCell>{formatNumber(child.visits)}</TableCell>
-                        <TableCell>{formatNumber(child.buyers)}</TableCell>
-                        <TableCell>{formatPercent(child.conversion_rate, 0)}</TableCell>
-                        <TableCell>{formatCurrency(child.sales)}</TableCell>
+      <div className="inline-flex rounded-full bg-[var(--color-muted)] p-1 text-sm">
+        <button
+          type="button"
+          className={cn('rounded-full px-4 py-1.5', view === 'sources' ? 'bg-white font-semibold shadow-sm' : 'text-[var(--color-muted-foreground)]')}
+          onClick={() => setView('sources')}
+        >
+          {copy.sourcesTitle}
+        </button>
+        <button
+          type="button"
+          className={cn('rounded-full px-4 py-1.5', view === 'behavior' ? 'bg-white font-semibold shadow-sm' : 'text-[var(--color-muted-foreground)]')}
+          onClick={() => setView('behavior')}
+        >
+          {copy.behaviorTitle}
+        </button>
+      </div>
+
+      {view === 'sources' ? (
+        <Card>
+          <CardContent className="overflow-x-auto px-2 py-2 sm:px-4">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{copy.source}</TableHead>
+                  <TableHead className="text-end">{copy.visitors}</TableHead>
+                  <TableHead className="text-end">{copy.buyers}</TableHead>
+                  <TableHead className="text-end">{copy.sales}</TableHead>
+                  <TableHead className="text-end">{copy.conversion}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {report.sources.length === 0 ? (
+                  <TableRow><TableCell colSpan={5}>—</TableCell></TableRow>
+                ) : report.sources.map((source) => {
+                  const key = source.source ?? ''
+                  const open = openSource === key
+                  const links = source.links ?? []
+                  return (
+                    <Fragment key={key || 'unknown'}>
+                      <TableRow>
+                        <TableCell>
+                          <button type="button" className="font-medium" onClick={() => setOpenSource(open ? null : key)}>
+                            {source.source || copy.unknownSource} {links.length > 0 || source.children.length > 0 ? (open ? '▴' : '▾') : ''}
+                          </button>
+                        </TableCell>
+                        <TableCell className="text-end tabular-nums">{formatNumber(source.unique_visitors)}</TableCell>
+                        <TableCell className="text-end tabular-nums">{formatNumber(source.buyers)}</TableCell>
+                        <TableCell className="text-end tabular-nums">{formatProductPrice(source.sales, product.currency)}</TableCell>
+                        <TableCell className="text-end tabular-nums">{formatPercent(source.conversion_rate, 0)}</TableCell>
                       </TableRow>
-                    )) : null}
-                  </Fragment>
+                      {open ? (links.length > 0 ? links : source.children.map((child) => ({
+                        entry_url: child.name,
+                        name: childLabel(child.name, copy),
+                        unique_visitors: child.unique_visitors,
+                        visits: child.visits,
+                        buyers: child.buyers,
+                        conversion_rate: child.conversion_rate,
+                        sales: child.sales,
+                      }))).map((link) => (
+                        <TableRow key={`${key}-${link.entry_url}`}>
+                          <TableCell className="ps-8 text-[var(--color-muted-foreground)]">
+                            <span dir="ltr" className="break-all">{link.name || link.entry_url}</span>
+                          </TableCell>
+                          <TableCell className="text-end tabular-nums">{formatNumber(link.unique_visitors)}</TableCell>
+                          <TableCell className="text-end tabular-nums">{formatNumber(link.buyers)}</TableCell>
+                          <TableCell className="text-end tabular-nums">{formatProductPrice(link.sales, product.currency)}</TableCell>
+                          <TableCell className="text-end tabular-nums">{formatPercent(link.conversion_rate, 0)}</TableCell>
+                        </TableRow>
+                      )) : null}
+                    </Fragment>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      ) : (
+        <Card>
+          <CardContent className="space-y-5 px-4 py-5 sm:px-6">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <RateCard
+                label={copy.engagedRate}
+                value={formatPercent(report.behavior.engaged_rate, 0)}
+                count={`${formatNumber(engaged)} ${copy.engagedVisits}`}
+                width={visits > 0 ? (engaged / visits) * 100 : 0}
+                benefit={copy.engagedBenefit}
+                infoLabel={`${copy.infoAria} ${copy.engagedRate}`}
+                tone="engaged"
+              />
+              <RateCard
+                label={copy.bounceRate}
+                value={formatPercent(report.behavior.bounce_rate, 0)}
+                count={`${formatNumber(bounced)} ${copy.bounceVisits}`}
+                width={visits > 0 ? (bounced / visits) * 100 : 0}
+                benefit={copy.bounceBenefit}
+                infoLabel={`${copy.infoAria} ${copy.bounceRate}`}
+                tone="bounce"
+              />
+            </div>
+            <div className="space-y-2">
+              {report.behavior.steps.map((step, index) => {
+                const stageRate = step.rate ?? 0
+                return (
+                  <div key={step.key} className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-3 sm:grid-cols-[7.5rem_minmax(0,1fr)]">
+                    <div className="flex h-11 items-center justify-center">
+                      <div
+                        className="grid h-8 min-w-11 place-items-center rounded-md text-[11px] font-semibold"
+                        style={{
+                          width: `${Math.max(step.count === 0 ? 42 : 52, Math.min(100, stageRate))}%`,
+                          background: step.count === 0 ? '#e8edf2' : FUNNEL_COLORS[index % FUNNEL_COLORS.length],
+                          color: step.count === 0 ? '#596575' : '#fff',
+                        }}
+                      >
+                        <span dir="ltr">{formatPercent(stageRate, 0)}</span>
+                      </div>
+                    </div>
+                    <div className="flex h-11 items-center justify-between gap-3 rounded-lg border bg-white px-3 text-sm">
+                      <span className="min-w-0">{copy.steps[step.key as keyof typeof copy.steps] ?? step.key}</span>
+                      <span className="shrink-0 font-semibold tabular-nums">{formatNumber(step.count)}</span>
+                    </div>
+                  </div>
                 )
               })}
-            </TableBody>
-          </Table>
-        </div>
-      </section>
-
-      <section className="rounded-2xl border bg-white p-4">
-        <h3 className="font-semibold">{copy.behaviorTitle}</h3>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <Metric label={copy.bounceRate} value={formatPercent(report.behavior.bounce_rate, 0)} />
-          <Metric label={copy.engagedRate} value={formatPercent(report.behavior.engaged_rate, 0)} />
-        </div>
-        <div className="mt-4 space-y-3">
-          {report.behavior.steps.map((step) => (
-            <div key={step.key}>
-              <div className="mb-1 flex justify-between text-sm">
-                <span>{copy.steps[step.key as keyof typeof copy.steps] ?? step.key}</span>
-                <span>{formatNumber(step.count)}{step.rate == null ? '' : ` · ${formatPercent(step.rate, 0)}`}</span>
-              </div>
-              <div className="h-2 rounded-full bg-[var(--color-muted)]">
-                <div className="h-2 rounded-full bg-[var(--color-primary)]" style={{ width: `${Math.min(100, step.rate ?? 0)}%` }} />
-              </div>
             </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="rounded-2xl border bg-white p-4">
-        <h3 className="font-semibold">{copy.opportunitiesTitle}</h3>
-        {opportunities.length === 0 ? (
-          <p className="mt-2 text-sm text-[var(--color-muted-foreground)]">{copy.noOpportunities}</p>
-        ) : (
-          <ul className="mt-3 space-y-2">
-            {opportunities.map((card) => {
-              const meta = copy.cards[card as keyof typeof copy.cards]
-              if (!meta) return null
-              return (
-                <li key={card} className="rounded-xl border px-3 py-2">
-                  <p className="font-medium">{meta.label}</p>
-                  <p className="text-sm text-[var(--color-muted-foreground)]">{meta.help}</p>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </section>
+          </CardContent>
+        </Card>
+      )}
     </div>
   )
 }
@@ -159,36 +192,59 @@ function Chart({ points, metric, empty }: { points: ProductChartPoint[]; metric:
   const active = values.some((value) => value > 0)
   if (!active) return <p className="mt-6 text-sm text-[var(--color-muted-foreground)]">{empty}</p>
   const max = Math.max(...values, 1)
-  const width = 640
-  const height = 160
-  const step = points.length > 1 ? width / (points.length - 1) : width
-  const line = values.map((value, index) => {
-    const x = index * step
-    const y = height - 12 - (value / max) * (height - 24)
-    return `${index === 0 ? 'M' : 'L'} ${x} ${y}`
-  }).join(' ')
+  const shown = points.filter((_, index) => points.length <= 14 || index % Math.ceil(points.length / 12) === 0 || index === points.length - 1)
 
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="mt-4 h-44 w-full" role="img">
-      <path d={line} fill="none" stroke="currentColor" strokeWidth="2" className="text-[var(--color-primary)]" />
-    </svg>
-  )
-}
-
-function Metric({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-xl border bg-white px-3 py-2">
-      <p className="text-xs text-[var(--color-muted-foreground)]">{label}</p>
-      <p className="mt-1 font-semibold">{value}</p>
+    <div className="mt-4 flex h-52 items-end gap-1 overflow-x-auto">
+      {shown.map((point) => {
+        const value = Number(point[metric] ?? 0)
+        const height = Math.max(8, Math.round((value / max) * 140))
+        return (
+          <div key={point.date} className="flex min-w-10 flex-1 flex-col items-center gap-1">
+            <span className="text-[11px] font-semibold tabular-nums">{formatNumber(value)}</span>
+            <div className="flex h-36 w-full items-end justify-center">
+              <div className="w-6 rounded-t-md bg-[var(--color-primary)]" style={{ height }} />
+            </div>
+            <span className="text-[10px] text-[var(--color-muted-foreground)]">{point.date.slice(5)}</span>
+          </div>
+        )
+      })}
     </div>
   )
 }
 
-function stockLabel(quantity: number | null, infinite: boolean, copy: ProductsCopy) {
-  if (infinite) return copy.unlimited
-  if (quantity == null) return '—'
-  if (quantity === 0) return copy.outOfStock
-  return formatNumber(quantity)
+function RateCard({
+  label,
+  value,
+  count,
+  width,
+  benefit,
+  infoLabel,
+  tone,
+}: {
+  label: string
+  value: string
+  count: string
+  width: number
+  benefit: string
+  infoLabel: string
+  tone: 'engaged' | 'bounce'
+}) {
+  const engaged = tone === 'engaged'
+  return (
+    <div className="rounded-xl border bg-white p-4">
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-sm text-[var(--color-muted-foreground)]">{label}</p>
+        <InfoTip label={infoLabel} text={benefit} />
+      </div>
+      <p className={cn('mt-2 text-3xl font-semibold tabular-nums tracking-tight', engaged ? 'text-emerald-700' : 'text-orange-700')}>{value}</p>
+      <p className="mt-1 text-xs text-[var(--color-muted-foreground)]">{count}</p>
+      <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-[var(--color-muted)]">
+        <div className={cn('h-full rounded-full', engaged ? 'bg-emerald-600' : 'bg-orange-500')} style={{ width: `${Math.min(100, Math.max(0, width))}%` }} />
+      </div>
+      <p className="mt-3 text-xs leading-5 text-[var(--color-muted-foreground)]">{benefit}</p>
+    </div>
+  )
 }
 
 function childLabel(name: string, copy: ProductsCopy) {

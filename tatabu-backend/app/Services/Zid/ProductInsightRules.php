@@ -132,10 +132,8 @@ class ProductInsightRules
     public function matches(array $row, array $rules): array
     {
         $keys = [
-            'count', 'qty', 'sales', 'inventory',
-            'high', 'smallhigh', 'weak', 'lowconv', 'nocart', 'cart', 'cartweak', 'bounce',
-            'up', 'down', 'visup', 'visdown', 'empty', 'out', 'low', 'dead', 'hidden',
-            'nosale', 'noview', 'photo', 'title', 'desc', 'cost',
+            'count', 'categories', 'empty', 'out', 'hidden', 'noview', 'lowconv', 'cart',
+            'up', 'visup', 'down', 'high', 'smallhigh', 'weak', 'bounce',
         ];
 
         return array_values(array_filter($keys, fn (string $key) => $this->matchesCard($key, $row, $rules)));
@@ -152,39 +150,27 @@ class ProductInsightRules
         $stockOut = $this->stockOut($row);
         $visitors = (int) ($row['recent_visitors'] ?? 0);
         $conv = $this->number($row['recent_conversion_rate'] ?? null);
-        $cartRate = $this->number($row['recent_cart_rate'] ?? null);
         $bounce = $this->number($row['recent_bounce'] ?? null);
         $trend = $this->number($row['trend'] ?? null);
         $visitTrend = $this->number($row['visit_trend'] ?? null);
+        $covered = (bool) ($row['tracking_covered'] ?? true);
 
         return match ($key) {
             'count' => $published,
-            'qty' => (int) ($row['quantity_sold'] ?? 0) > 0,
-            'sales' => (float) ($row['sales'] ?? 0) > 0,
-            'inventory' => $this->knownStock($row),
-            'high' => $published && $inStock && $visitors >= $rules['highMin'] && $this->atLeast($conv, $rules['highConv']),
-            'smallhigh' => $published && $inStock && $visitors >= $rules['smallMin'] && $visitors <= $rules['smallMax'] && $this->atLeast($conv, $rules['highConv']),
-            'weak' => $published && $visitors >= $rules['lowMin'] && $this->below($conv, $rules['lowConv']),
-            'lowconv' => $published && $visitors >= $rules['noSales'] && (int) ($row['recent_actual_quantity'] ?? 0) === 0,
-            'nocart' => $published && $visitors >= $rules['noCart'] && (int) ($row['recent_cart'] ?? 0) === 0 && (int) ($row['recent_actual_quantity'] ?? 0) === 0,
-            'cart' => (int) ($row['recent_cart'] ?? 0) >= $rules['cart'] && (int) ($row['recent_actual_quantity'] ?? 0) === 0,
-            'cartweak' => $visitors >= $rules['lowMin'] && $this->atLeast($cartRate, $rules['cartRate']) && $this->below($conv, $rules['cartConv']),
-            'bounce' => (int) ($row['recent_sessions'] ?? 0) >= $rules['bounceMin'] && $this->atLeast($bounce, $rules['bounce']),
-            'up' => (int) ($row['prior_quantity'] ?? 0) >= $rules['minQty'] && $this->atLeast($trend, $rules['growth']),
-            'down' => (int) ($row['prior_quantity'] ?? 0) >= $rules['minQty'] && $this->atMost($trend, -$rules['decline']),
-            'visup' => (int) ($row['prior_visitors'] ?? 0) >= $rules['minVisits'] && $this->atLeast($visitTrend, $rules['visitGrowth']),
-            'visdown' => (int) ($row['prior_visitors'] ?? 0) >= $rules['minVisits'] && $this->atMost($visitTrend, -$rules['visitDecline']),
+            'categories' => false,
             'empty' => $stockOut,
             'out' => $stockOut && (int) ($row['interest_count'] ?? 0) >= $rules['interest'],
-            'low' => $this->finiteStock($row) && (int) $row['inventory_quantity'] <= $rules['low'],
-            'dead' => $inStock && (int) ($row['dead_quantity'] ?? 0) === 0,
-            'hidden' => ! $published && $inStock,
-            'nosale' => $inStock && (int) ($row['recent_quantity'] ?? 0) === 0,
-            'noview' => $published && $inStock && (int) ($row['no_view_count'] ?? 0) === 0,
-            'photo' => ! ($row['has_image'] ?? false),
-            'title' => ! ($row['has_title'] ?? false),
-            'desc' => ! ($row['has_description'] ?? false),
-            'cost' => ($row['cost'] ?? null) === null,
+            'hidden' => ($row['status'] ?? '') === 'unpublished' && $inStock,
+            'noview' => $covered && $published && $inStock && (int) ($row['no_view_count'] ?? 0) === 0,
+            'lowconv' => $published && $visitors >= $rules['noSales'] && (int) ($row['recent_actual_quantity'] ?? 0) === 0,
+            'cart' => (int) ($row['recent_cart'] ?? 0) >= $rules['cart'] && (int) ($row['recent_actual_quantity'] ?? 0) === 0,
+            'up' => (bool) ($row['change_covered'] ?? false) && (int) ($row['prior_quantity'] ?? 0) >= $rules['minQty'] && $this->atLeast($trend, $rules['growth']),
+            'down' => (bool) ($row['change_covered'] ?? false) && (int) ($row['prior_quantity'] ?? 0) >= $rules['minQty'] && $this->atMost($trend, -$rules['decline']),
+            'visup' => (bool) ($row['visit_change_covered'] ?? false) && (int) ($row['prior_visitors'] ?? 0) >= $rules['minVisits'] && $this->atLeast($visitTrend, $rules['visitGrowth']),
+            'high' => $published && $inStock && $visitors >= $rules['highMin'] && $this->atLeast($conv, $rules['highConv']),
+            'smallhigh' => $published && $inStock && $visitors >= $rules['smallMin'] && $visitors <= $rules['smallMax'] && $this->atLeast($conv, $rules['highConv']),
+            'weak' => $published && $inStock && $visitors >= $rules['lowMin'] && $this->below($conv, $rules['lowConv']),
+            'bounce' => (int) ($row['recent_sessions'] ?? 0) >= $rules['bounceMin'] && $this->atLeast($bounce, $rules['bounce']),
             default => false,
         };
     }
@@ -215,28 +201,6 @@ class ProductInsightRules
         $quantity = $row['inventory_quantity'] ?? null;
 
         return $quantity !== null && (int) $quantity === 0;
-    }
-
-    /**
-     * @param  array<string, mixed>  $row
-     */
-    private function knownStock(array $row): bool
-    {
-        return ($row['inventory_infinite'] ?? false) === true || ($row['inventory_quantity'] ?? null) !== null;
-    }
-
-    /**
-     * @param  array<string, mixed>  $row
-     */
-    private function finiteStock(array $row): bool
-    {
-        if (($row['inventory_infinite'] ?? false) === true) {
-            return false;
-        }
-
-        $quantity = $row['inventory_quantity'] ?? null;
-
-        return $quantity !== null && (int) $quantity > 0;
     }
 
     private function number(mixed $value): ?float

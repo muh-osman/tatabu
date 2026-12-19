@@ -212,7 +212,7 @@ orders ──► identities (nullable)
 - `orders.external_order_id` لطلبات زد. طلبات سلة تبقى على `salla_order_id`.
 - OAuth في `ZidOAuthService`: ربط من اللوحة عبر `state`، أو تثبيت السوق ثم رمز ربط.
 - `POST /api/webhooks/zid` للطلبات والمنتجات وأحداث إزالة التطبيق.
-- كتالوج المنتجات في `products`، وبنود الطلب في `order_items`. صفحة أداء المنتجات لمتاجر زد.
+- كتالوج المنتجات في `products`، وبنود الطلب في `order_items`. صفحة أداء المنتجات لسلة وزد.
 - `tracker.js` مشترك. سكربت زد يمرّر `data-platform="zid"`.
 
 WooCommerce ما زال غير موصول. نقل كل استعلامات سلة إلى معرّف خارجي واحد مؤجّل.

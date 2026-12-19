@@ -4,9 +4,14 @@ namespace App\Services\Zid;
 
 use App\Models\Product;
 use App\Models\Store;
+use App\Services\Catalog\ProductCategorySync;
 
 class ZidProductMapper
 {
+    public function __construct(
+        private readonly ProductCategorySync $categories,
+    ) {}
+
     /**
      * @param  array<string, mixed>  $payload
      */
@@ -20,7 +25,7 @@ class ZidProductMapper
         $resolvedStatus = $status ?? $this->status($payload);
         $inventory = $this->inventory($payload);
 
-        return Product::query()->updateOrCreate(
+        $product = Product::query()->updateOrCreate(
             [
                 'store_id' => $store->id,
                 'external_product_id' => $externalId,
@@ -40,6 +45,10 @@ class ZidProductMapper
                 'has_description' => $this->hasDescription($payload),
             ]
         );
+
+        $this->categories->syncProduct($store, $product, $payload);
+
+        return $product->fresh();
     }
 
     public function markDeleted(Store $store, array $payload): void
@@ -76,7 +85,15 @@ class ZidProductMapper
             return 'unpublished';
         }
 
-        return 'published';
+        if (array_key_exists('is_published', $payload) && $payload['is_published'] === true) {
+            return 'published';
+        }
+
+        if (array_key_exists('is_draft', $payload) && $payload['is_draft'] === false) {
+            return 'published';
+        }
+
+        return 'unknown';
     }
 
     protected function name(mixed $value): ?string

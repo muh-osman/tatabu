@@ -3,6 +3,7 @@
 namespace App\Services\Zid;
 
 use App\Models\Store;
+use App\Services\Catalog\ProductCategorySync;
 use Illuminate\Support\Facades\Log;
 
 class ZidCatalogSync
@@ -10,6 +11,7 @@ class ZidCatalogSync
     public function __construct(
         private readonly ZidClient $client,
         private readonly ZidProductMapper $products,
+        private readonly ProductCategorySync $categories,
     ) {}
 
     public function sync(Store $store): int
@@ -44,7 +46,27 @@ class ZidCatalogSync
             $page++;
         } while ($next && $page <= 100);
 
+        $this->syncCategories($store);
+
         return $saved;
+    }
+
+    private function syncCategories(Store $store): void
+    {
+        foreach (['managers/store/categories', 'categories/'] as $path) {
+            try {
+                $body = $this->client->get($store, $path);
+            } catch (ZidApiException) {
+                continue;
+            }
+
+            $rows = $body['results'] ?? $body['categories'] ?? $body['data'] ?? [];
+            if (is_array($rows) && $rows !== []) {
+                $this->categories->syncStoreList($store, array_values($rows));
+
+                return;
+            }
+        }
     }
 
     public function syncQuietly(Store $store): void

@@ -2,11 +2,15 @@
 
 namespace App\Services\Zid;
 
+use App\Models\EventLog;
 use App\Models\OrderItem;
+use App\Models\PageView;
 use App\Models\Product;
 use App\Models\Store;
+use App\Models\StoreCategory;
 use App\Models\TrackingSession;
 use App\Services\Tracking\EntryUrlNormalizer;
+use App\Services\Tracking\OrderEligibility;
 use App\Services\Tracking\VisitAccounting;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
@@ -17,6 +21,7 @@ class ZidProductPerformance
         private readonly VisitAccounting $visits,
         private readonly EntryUrlNormalizer $urls,
         private readonly ProductInsightRules $insights,
+        private readonly OrderEligibility $orders,
     ) {}
 
     /**
@@ -24,7 +29,7 @@ class ZidProductPerformance
      */
     public function forStore(Store $store, Carbon $from, Carbon $to, int $soldDays): array
     {
-        $context = $this->load($store);
+        $context = $this->load($store, $from, $to, $soldDays, false);
         $rules = $context['rules'];
         $rows = [];
 
@@ -36,33 +41,52 @@ class ZidProductPerformance
     }
 
     /**
+     * @param  list<array<string, mixed>>|null  $rows
+     * @return list<array<string, mixed>>
+     */
+    public function categories(Store $store, Carbon $from, Carbon $to, int $soldDays, ?array $rows = null): array
+    {
+        $context = $this->load($store, $from, $to, $soldDays, false);
+        if ($rows === null) {
+            $rows = [];
+            foreach ($context['products'] as $product) {
+                $rows[] = $this->present($product, $context, $from, $to, $soldDays, $context['rules']);
+            }
+        }
+
+        return $this->categoryRows($store, $rows, $context, $from, $to);
+    }
+
+    /**
      * @return array<string, mixed>
      */
     public function detail(Store $store, Product $product, Carbon $from, Carbon $to, int $soldDays): array
     {
-        $context = $this->load($store);
+        $context = $this->load($store, $from, $to, $soldDays, true);
         $rules = $context['rules'];
         $row = $this->present($product, $context, $from, $to, $soldDays, $rules);
         $sessions = $this->sessionsBetween($this->productSessions($product, $context), $from, $to);
-        $lines = $this->linesBetween($this->productLines($product, $context), $from, $to);
-        $measured = $this->measure($sessions, $lines, $product->external_product_id);
+        $lines = $this->eligibleLines($this->linesBetween($this->productLines($product, $context), $from, $to));
+        $measured = $this->measure($sessions, $lines, $product, $this->productLines($product, $context));
 
         return [
             'product' => $row,
             'chart' => $this->chart($product, $context),
-            'sources' => $this->sources($sessions, $lines, $product->external_product_id, $context['session_index']),
-            'behavior' => $this->behavior($measured, $sessions, $this->productLines($product, $context)),
+            'sources' => $this->sources($sessions, $lines, $product, $context['session_index']),
+            'behavior' => $this->behavior($measured, $sessions, $this->productLines($product, $context), $product),
         ];
     }
 
     /**
      * @return array<string, mixed>
      */
-    private function load(Store $store): array
+    private function load(Store $store, Carbon $from, Carbon $to, int $soldDays, bool $forDetail): array
     {
+        $rules = $this->insights->normalize($store->product_insight_rules);
         $products = Product::query()
             ->where('store_id', $store->id)
             ->where('status', '!=', 'deleted')
+            ->with('categories')
             ->orderBy('name')
             ->get();
 
@@ -75,8 +99,10 @@ class ZidProductPerformance
             }
         }
 
+        $lookback = $this->lookbackStart($from, $rules, $soldDays, $forDetail);
         $sessions = TrackingSession::query()
             ->where('store_id', $store->id)
+            ->where('started_at', '>=', $lookback)
             ->with(['eventLogs', 'pageViews', 'trackingLink'])
             ->get();
 
@@ -84,31 +110,19 @@ class ZidProductPerformance
         $touch = [];
         foreach ($sessions as $session) {
             $sessionIndex[$session->id] = $session;
-            $ids = [];
-            foreach ($session->eventLogs as $event) {
-                if (! in_array($event->type, ['product_view', 'add_to_cart'], true)) {
-                    continue;
-                }
-                $meta = is_array($event->meta) ? $event->meta : [];
-                $external = (string) ($meta['product_id'] ?? '');
-                if ($external !== '' && isset($byExternal[$external])) {
-                    $ids[$byExternal[$external]] = true;
-                }
-            }
-            foreach ($session->pageViews as $view) {
-                $canonical = $this->urls->canonical($view->url);
-                if (isset($urlMap[$canonical])) {
-                    $ids[$urlMap[$canonical]] = true;
-                }
-            }
+            $ids = $this->viewedProductIds($session, $byExternal, $urlMap);
             foreach (array_keys($ids) as $productId) {
                 $touch[$productId][$session->id] = $session;
             }
         }
 
         $lineGroups = [];
+        $convertUntil = $to->copy()->addDays(30);
         $items = OrderItem::query()
-            ->whereHas('order', fn ($query) => $query->where('store_id', $store->id))
+            ->whereHas('order', function ($query) use ($store, $lookback, $convertUntil) {
+                $query->where('store_id', $store->id)
+                    ->whereBetween('ordered_at', [$lookback, $convertUntil]);
+            })
             ->with('order')
             ->get();
         foreach ($items as $item) {
@@ -120,12 +134,45 @@ class ZidProductPerformance
         }
 
         return [
+            'store' => $store,
             'products' => $products,
             'touch' => $touch,
             'lines' => $lineGroups,
             'session_index' => $sessionIndex,
-            'rules' => $this->insights->normalize($store->product_insight_rules),
+            'sessions' => $sessions,
+            'rules' => $rules,
+            'url_map' => $urlMap,
+            'last_views' => $this->lastViewMap($store, $products),
+            'last_purchases' => $this->lastPurchaseMap($store),
         ];
+    }
+
+    /**
+     * @param  array<string, int>  $rules
+     */
+    private function lookbackStart(Carbon $from, array $rules, int $soldDays, bool $forDetail): Carbon
+    {
+        $days = max(
+            $soldDays,
+            $rules['changeDays'] * 2,
+            $rules['behaviorDays'],
+            $rules['interestDays'],
+            $rules['noview'],
+            $rules['dead'],
+            30,
+        );
+        $start = now()->subDays($days + 1)->startOfDay();
+        if ($from->lt($start)) {
+            $start = $from->copy()->startOfDay();
+        }
+        if ($forDetail) {
+            $chartStart = now()->startOfDay()->subMonths(12);
+            if ($chartStart->lt($start)) {
+                $start = $chartStart;
+            }
+        }
+
+        return $start;
     }
 
     /**
@@ -139,36 +186,51 @@ class ZidProductPerformance
         $allLines = $this->productLines($product, $context);
         $period = $this->measure(
             $this->sessionsBetween($allSessions, $from, $to),
-            $this->linesBetween($allLines, $from, $to),
-            $product->external_product_id,
+            $this->eligibleLines($this->linesBetween($allLines, $from, $to)),
+            $product,
+            $allLines,
         );
 
-        $behavior = $this->window($rules['behaviorDays']);
-        $change = $this->window($rules['changeDays']);
-        $priorChange = $this->window($rules['changeDays'], $rules['changeDays']);
-        $interest = $this->window($rules['interestDays']);
-        $noView = $this->window($rules['noview']);
-        $dead = $this->window($rules['dead']);
+        $behavior = $this->completedWindow($rules['behaviorDays']);
+        $change = $this->completedWindow($rules['changeDays']);
+        $priorChange = $this->completedWindow($rules['changeDays'], $rules['changeDays']);
+        $interest = $this->completedWindow($rules['interestDays']);
+        $noView = $this->completedWindow($rules['noview']);
         $sold = $this->window($soldDays);
 
         $behaviorMeasure = $this->measure(
             $this->sessionsBetween($allSessions, $behavior[0], $behavior[1]),
-            $this->linesBetween($allLines, $behavior[0], $behavior[1]),
-            $product->external_product_id,
+            $this->eligibleLines($this->linesBetween($allLines, $behavior[0], $behavior[1])),
+            $product,
+            $allLines,
         );
         $changeVisitors = $this->measure(
             $this->sessionsBetween($allSessions, $change[0], $change[1]),
             collect(),
-            $product->external_product_id,
+            $product,
+            $allLines,
         )['unique_visitors'];
         $priorVisitors = $this->measure(
             $this->sessionsBetween($allSessions, $priorChange[0], $priorChange[1]),
             collect(),
-            $product->external_product_id,
+            $product,
+            $allLines,
         )['unique_visitors'];
-        $recentQuantity = $this->quantity($this->linesBetween($allLines, $change[0], $change[1]));
-        $priorQuantity = $this->quantity($this->linesBetween($allLines, $priorChange[0], $priorChange[1]));
-        $soldWindow = $this->quantity($this->linesBetween($allLines, $sold[0], $sold[1]));
+        $recentQuantity = $this->quantity($this->eligibleLines($this->linesBetween($allLines, $change[0], $change[1])));
+        $priorQuantity = $this->quantity($this->eligibleLines($this->linesBetween($allLines, $priorChange[0], $priorChange[1])));
+        $soldWindow = $this->quantity($this->eligibleLines($this->linesBetween($allLines, $sold[0], $sold[1])));
+        $interestQty = $this->quantity($this->eligibleLines($this->linesBetween($allLines, $interest[0], $interest[1])));
+        $noViewCount = $this->measure(
+            $this->sessionsBetween($allSessions, $noView[0], $noView[1]),
+            collect(),
+            $product,
+            $allLines,
+        )['unique_visitors'];
+
+        $categoryNames = $product->categories->pluck('name')->filter()->values()->all();
+        if ($categoryNames === [] && filled($product->category_name)) {
+            $categoryNames = [$product->category_name];
+        }
 
         $row = [
             'id' => $product->id,
@@ -181,7 +243,8 @@ class ZidProductPerformance
             'url' => $product->url,
             'status' => $product->status,
             'published' => $product->status === 'published',
-            'category_name' => $product->category_name,
+            'category_name' => $categoryNames[0] ?? $product->category_name,
+            'category_names' => $categoryNames,
             'inventory_quantity' => $product->inventory_quantity,
             'inventory_infinite' => (bool) $product->inventory_infinite,
             'cost' => $product->cost === null ? null : (float) $product->cost,
@@ -199,8 +262,8 @@ class ZidProductPerformance
             'revenue_per_visitor' => $period['revenue_per_visitor'],
             'bounce_rate' => $period['bounce_rate'],
             'engaged_rate' => $period['engaged_rate'],
-            'last_view_at' => $this->lastView($allSessions, $product),
-            'last_purchase_at' => $this->lastPurchase($allLines),
+            'last_view_at' => $context['last_views'][$product->id] ?? $this->lastView($allSessions, $product),
+            'last_purchase_at' => $context['last_purchases'][$product->external_product_id] ?? $this->lastPurchase($allLines),
             'sold_window' => $soldWindow,
             'trend' => $this->changeRate($recentQuantity, $priorQuantity),
             'prior_quantity' => $priorQuantity,
@@ -215,19 +278,16 @@ class ZidProductPerformance
             'recent_actual_quantity' => $behaviorMeasure['quantity_sold'],
             'recent_bounce' => $behaviorMeasure['bounce_rate'],
             'recent_sessions' => $behaviorMeasure['visits'],
-            'interest_count' => $this->measure(
-                $this->sessionsBetween($allSessions, $interest[0], $interest[1]),
-                collect(),
-                $product->external_product_id,
-            )['unique_visitors'],
-            'no_view_count' => $this->measure(
-                $this->sessionsBetween($allSessions, $noView[0], $noView[1]),
-                collect(),
-                $product->external_product_id,
-            )['unique_visitors'],
-            'dead_quantity' => $this->quantity($this->linesBetween($allLines, $dead[0], $dead[1])),
+            'interest_count' => $interestQty,
+            'no_view_count' => $noViewCount,
             'prior_visitors' => $priorVisitors,
             'visit_trend' => $this->changeRate($changeVisitors, $priorVisitors),
+            'tracking_covered' => $this->storeCovered($context, $noView[0], $noView[1]),
+            'change_covered' => $this->storeCovered($context, $priorChange[0], $change[1]),
+            'visit_change_covered' => $this->storeCovered($context, $priorChange[0], $priorChange[1])
+                && $this->storeCovered($context, $change[0], $change[1]),
+            'visitor_ids' => $period['visitor_ids'],
+            'buyer_ids' => $period['buyer_ids'],
         ];
 
         $row['matches'] = $this->insights->matches($row, $rules);
@@ -278,67 +338,183 @@ class ZidProductPerformance
     }
 
     /**
+     * @param  Collection<int, OrderItem>  $lines
+     * @return Collection<int, OrderItem>
+     */
+    private function eligibleLines(Collection $lines): Collection
+    {
+        return $lines->filter(fn (OrderItem $line) => $this->orders->countsTowardSales($line->order) && $this->orders->netQuantity($line) > 0)->values();
+    }
+
+    /**
      * @param  Collection<int, TrackingSession>  $sessions
      * @param  Collection<int, OrderItem>  $lines
+     * @param  Collection<int, OrderItem>  $allLines
      * @return array<string, mixed>
      */
-    private function measure(Collection $sessions, Collection $lines, string $externalId): array
+    private function measure(Collection $sessions, Collection $lines, Product $product, Collection $allLines): array
     {
-        $summary = $this->visits->summarize($sessions, $this->purchasedSessions($sessions, $lines));
-        $cart = $this->cartVisitors($sessions, $externalId);
-        $buyerIds = $this->buyerIds($lines);
-        $visitedBuyers = 0;
-        foreach (array_keys($buyerIds) as $buyerId) {
-            if (isset($summary['identities'][$buyerId])) {
-                $visitedBuyers++;
+        $identities = [];
+        $engaged = 0;
+        $stayed = 0;
+        $scroll = 0;
+        $whatsapp = 0;
+        $checkout = 0;
+        $purchased = 0;
+        $canonical = $product->url ? $this->urls->canonical($product->url) : '';
+
+        foreach ($sessions as $session) {
+            $identity = $this->visits->identity($session);
+            if ($identity !== null) {
+                $identities[$identity] = true;
+            }
+            $bought = $this->sessionPurchasedProduct($session, $lines);
+            if ($bought) {
+                $purchased++;
+            }
+            $duration = $this->productDuration($session, $canonical);
+            $didScroll = $this->eventOnProduct($session, 'scroll_50', $canonical);
+            $didWhatsapp = $this->eventOnProduct($session, 'whatsapp_click', $canonical);
+            $added = $this->sessionAddedProduct($session, $product->external_product_id);
+            if ($duration >= 10) {
+                $stayed++;
+            }
+            if ($didScroll) {
+                $scroll++;
+            }
+            if ($didWhatsapp) {
+                $whatsapp++;
+            }
+            if ($session->eventLogs->contains('type', 'checkout_reached')) {
+                $checkout++;
+            }
+            if ($bought || $added || $didWhatsapp || ($duration >= 10 && $didScroll)) {
+                $engaged++;
             }
         }
-        $unique = $summary['unique_visitors'];
+
+        $visits = $sessions->count();
+        $unique = count($identities);
+        $cartIds = $this->cartVisitorIds($sessions, $product->external_product_id, $identities);
+        $buyerIds = $this->buyerIds($lines);
+        $converted = $this->convertedVisitorIds($sessions, $allLines, $identities);
         $sales = $this->sales($lines);
+        $bounce = max(0, $visits - $engaged);
 
         return [
             'unique_visitors' => $unique,
-            'visits' => $summary['visits'],
-            'add_to_cart' => $cart,
-            'add_to_cart_rate' => $this->visits->rate($cart, $unique),
+            'visits' => $visits,
+            'add_to_cart' => count($cartIds),
+            'add_to_cart_rate' => $this->visits->rate(count($cartIds), $unique),
             'buyers' => count($buyerIds),
             'quantity_sold' => $this->quantity($lines),
             'sales' => $sales,
-            'conversion_rate' => $this->visits->rate($visitedBuyers, $unique),
+            'conversion_rate' => $this->visits->rate(count($converted), $unique),
             'revenue_per_visitor' => $unique > 0 ? round($sales / $unique, 2) : null,
-            'bounce_rate' => $summary['bounce_rate'],
-            'engaged_rate' => $summary['engaged_rate'],
-            'summary' => $summary,
-            'cart_sessions' => $this->cartSessions($sessions, $externalId),
+            'bounce_rate' => $this->visits->rate($bounce, $visits),
+            'engaged_rate' => $this->visits->rate($engaged, $visits),
+            'visitor_ids' => array_map('intval', array_keys($identities)),
+            'buyer_ids' => array_map('intval', array_keys($buyerIds)),
+            'summary' => [
+                'visits' => $visits,
+                'unique_visitors' => $unique,
+                'engaged' => $engaged,
+                'bounce' => $bounce,
+                'bounce_rate' => $this->visits->rate($bounce, $visits),
+                'engaged_rate' => $this->visits->rate($engaged, $visits),
+                'stayed_10s' => $stayed,
+                'scroll_50' => $scroll,
+                'whatsapp' => $whatsapp,
+                'checkout' => $checkout,
+                'purchased_same_session' => $purchased,
+                'identities' => $identities,
+            ],
+            'cart_sessions' => $this->cartSessions($sessions, $product->external_product_id),
         ];
     }
 
     /**
-     * @param  Collection<int, TrackingSession>  $sessions
-     * @param  Collection<int, OrderItem>  $lines
+     * @param  array<string, int>  $byExternal
+     * @param  array<string, int>  $urlMap
      * @return array<int, true>
      */
-    private function purchasedSessions(Collection $sessions, Collection $lines): array
+    private function viewedProductIds(TrackingSession $session, array $byExternal, array $urlMap): array
     {
-        $wanted = [];
-        foreach ($sessions as $session) {
-            $wanted[(int) $session->id] = true;
+        $ids = [];
+        foreach ($session->eventLogs as $event) {
+            if ($event->type !== 'product_view') {
+                continue;
+            }
+            $meta = is_array($event->meta) ? $event->meta : [];
+            $external = (string) ($meta['product_id'] ?? '');
+            if ($external !== '' && isset($byExternal[$external])) {
+                $ids[$byExternal[$external]] = true;
+            }
         }
-        $purchased = [];
-        foreach ($lines as $line) {
-            $sessionId = (int) ($line->order?->tracking_session_id ?? 0);
-            if ($sessionId > 0 && isset($wanted[$sessionId])) {
-                $purchased[$sessionId] = true;
+        foreach ($session->pageViews as $view) {
+            $canonical = $this->urls->canonical($view->url);
+            if (isset($urlMap[$canonical])) {
+                $ids[$urlMap[$canonical]] = true;
             }
         }
 
-        return $purchased;
+        return $ids;
+    }
+
+    private function productDuration(TrackingSession $session, string $canonical): int
+    {
+        if ($canonical === '') {
+            return 0;
+        }
+        $seconds = 0;
+        foreach ($session->pageViews as $view) {
+            if ($this->urls->canonical($view->url) === $canonical) {
+                $seconds += (int) ($view->duration_seconds ?? 0);
+            }
+        }
+
+        return $seconds;
+    }
+
+    private function eventOnProduct(TrackingSession $session, string $type, string $canonical): bool
+    {
+        foreach ($session->eventLogs as $event) {
+            if ($event->type !== $type) {
+                continue;
+            }
+            $meta = is_array($event->meta) ? $event->meta : [];
+            $url = (string) ($meta['url'] ?? '');
+            if ($url === '') {
+                continue;
+            }
+            if ($canonical !== '' && $this->urls->canonical($url) === $canonical) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  Collection<int, OrderItem>  $lines
+     */
+    private function sessionPurchasedProduct(TrackingSession $session, Collection $lines): bool
+    {
+        foreach ($lines as $line) {
+            if ((int) ($line->order?->tracking_session_id ?? 0) === (int) $session->id) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
      * @param  Collection<int, TrackingSession>  $sessions
+     * @param  array<int, true>  $visitorIds
+     * @return array<int, true>
      */
-    private function cartVisitors(Collection $sessions, string $externalId): int
+    private function cartVisitorIds(Collection $sessions, string $externalId, array $visitorIds): array
     {
         $ids = [];
         foreach ($sessions as $session) {
@@ -346,12 +522,12 @@ class ZidProductPerformance
                 continue;
             }
             $identity = $this->visits->identity($session);
-            if ($identity !== null) {
+            if ($identity !== null && isset($visitorIds[$identity])) {
                 $ids[$identity] = true;
             }
         }
 
-        return count($ids);
+        return $ids;
     }
 
     /**
@@ -395,11 +571,51 @@ class ZidProductPerformance
     }
 
     /**
+     * @param  Collection<int, TrackingSession>  $sessions
+     * @param  Collection<int, OrderItem>  $allLines
+     * @param  array<int, true>  $visitorIds
+     * @return array<int, true>
+     */
+    private function convertedVisitorIds(Collection $sessions, Collection $allLines, array $visitorIds): array
+    {
+        $purchases = [];
+        foreach ($this->eligibleLines($allLines) as $line) {
+            $identity = $line->order ? $this->visits->orderIdentity($line->order) : null;
+            $orderedAt = $line->order?->ordered_at;
+            if ($identity && $orderedAt) {
+                $purchases[$identity][] = $orderedAt;
+            }
+        }
+
+        $converted = [];
+        foreach ($sessions as $session) {
+            $identity = $this->visits->identity($session);
+            if ($identity === null || ! isset($visitorIds[$identity]) || isset($converted[$identity]) || ! $session->started_at) {
+                continue;
+            }
+            $until = $session->started_at->copy()->addDays(30);
+            foreach ($purchases[$identity] ?? [] as $orderedAt) {
+                if ($orderedAt->greaterThanOrEqualTo($session->started_at) && $orderedAt->lessThanOrEqualTo($until)) {
+                    $converted[$identity] = true;
+                    break;
+                }
+            }
+        }
+
+        return $converted;
+    }
+
+    /**
      * @param  Collection<int, OrderItem>  $lines
      */
     private function quantity(Collection $lines): int
     {
-        return (int) $lines->sum('quantity');
+        $total = 0;
+        foreach ($lines as $line) {
+            $total += $this->orders->netQuantity($line);
+        }
+
+        return $total;
     }
 
     /**
@@ -409,18 +625,90 @@ class ZidProductPerformance
     {
         $total = 0.0;
         foreach ($lines as $line) {
-            $amount = (float) $line->total;
-            if ($amount <= 0) {
-                $amount = (float) $line->unit_price * (int) $line->quantity;
-            }
-            $total += $amount;
+            $total += $this->orders->netSales($line);
         }
 
         return round($total, 2);
     }
 
     /**
-     * @param  list<TrackingSession>  $sessions
+     * @param  Collection<int, Product>  $products
+     * @return array<int, string>
+     */
+    private function lastViewMap(Store $store, Collection $products): array
+    {
+        $byExternal = [];
+        $urlMap = [];
+        foreach ($products as $product) {
+            $byExternal[$product->external_product_id] = $product->id;
+            if ($product->url) {
+                $urlMap[$this->urls->canonical($product->url)] = $product->id;
+            }
+        }
+
+        $latest = [];
+        $events = EventLog::query()
+            ->where('type', 'product_view')
+            ->whereHas('trackingSession', fn ($query) => $query->where('store_id', $store->id))
+            ->get(['meta', 'occurred_at']);
+        foreach ($events as $event) {
+            $meta = is_array($event->meta) ? $event->meta : [];
+            $external = (string) ($meta['product_id'] ?? '');
+            if ($external === '' || ! isset($byExternal[$external]) || ! $event->occurred_at) {
+                continue;
+            }
+            $productId = $byExternal[$external];
+            if (! isset($latest[$productId]) || $event->occurred_at->gt($latest[$productId])) {
+                $latest[$productId] = $event->occurred_at;
+            }
+        }
+
+        $views = PageView::query()
+            ->whereHas('trackingSession', fn ($query) => $query->where('store_id', $store->id))
+            ->get(['url', 'viewed_at']);
+        foreach ($views as $view) {
+            $canonical = $this->urls->canonical($view->url);
+            if (! isset($urlMap[$canonical]) || ! $view->viewed_at) {
+                continue;
+            }
+            $productId = $urlMap[$canonical];
+            if (! isset($latest[$productId]) || $view->viewed_at->gt($latest[$productId])) {
+                $latest[$productId] = $view->viewed_at;
+            }
+        }
+
+        return array_map(fn (Carbon $at) => $at->toIso8601String(), $latest);
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function lastPurchaseMap(Store $store): array
+    {
+        $latest = [];
+        $items = OrderItem::query()
+            ->whereHas('order', fn ($query) => $query->where('store_id', $store->id))
+            ->with('order')
+            ->get();
+        foreach ($items as $item) {
+            if (! $this->orders->countsTowardSales($item->order) || $this->orders->netQuantity($item) <= 0) {
+                continue;
+            }
+            $external = (string) ($item->external_product_id ?? '');
+            $at = $item->order?->ordered_at;
+            if ($external === '' || ! $at) {
+                continue;
+            }
+            if (! isset($latest[$external]) || $at->gt($latest[$external])) {
+                $latest[$external] = $at;
+            }
+        }
+
+        return array_map(fn (Carbon $at) => $at->toIso8601String(), $latest);
+    }
+
+    /**
+     * @param  Collection<int, TrackingSession>  $sessions
      */
     private function lastView(Collection $sessions, Product $product): ?string
     {
@@ -461,7 +749,7 @@ class ZidProductPerformance
     private function lastPurchase(Collection $lines): ?string
     {
         $max = null;
-        foreach ($lines as $line) {
+        foreach ($this->eligibleLines($lines) as $line) {
             $at = $line->order?->ordered_at;
             if ($at && ($max === null || $at->gt($max))) {
                 $max = $at;
@@ -525,6 +813,31 @@ class ZidProductPerformance
     }
 
     /**
+     * @return array{0: Carbon, 1: Carbon}
+     */
+    private function completedWindow(int $days, int $shift = 0): array
+    {
+        $days = max(1, $days);
+        $end = now()->subDay()->endOfDay()->subDays($shift);
+
+        return [$end->copy()->startOfDay()->subDays($days - 1), $end];
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function storeCovered(array $context, Carbon $from, Carbon $to): bool
+    {
+        foreach ($context['sessions'] as $session) {
+            if ($session->started_at && $session->started_at->betweenIncluded($from, $to)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * @param  array<string, mixed>  $context
      * @return list<array<string, mixed>>
      */
@@ -539,7 +852,7 @@ class ZidProductPerformance
             $sessionsByDay[$session->started_at->toDateString()][] = $session;
         }
         $linesByDay = [];
-        foreach ($this->productLines($product, $context) as $line) {
+        foreach ($this->eligibleLines($this->productLines($product, $context)) as $line) {
             $at = $line->order?->ordered_at;
             if (! $at || $at->lt($start)) {
                 continue;
@@ -556,7 +869,7 @@ class ZidProductPerformance
                 $points[] = $this->emptyPoint($key);
                 continue;
             }
-            $measured = $this->measure($daySessions, $dayLines, $product->external_product_id);
+            $measured = $this->measure($daySessions, $dayLines, $product, $this->productLines($product, $context));
             $points[] = [
                 'date' => $key,
                 'quantity_sold' => $measured['quantity_sold'],
@@ -595,19 +908,27 @@ class ZidProductPerformance
      * @param  array<int, TrackingSession>  $sessionIndex
      * @return list<array<string, mixed>>
      */
-    private function sources(Collection $sessions, Collection $lines, string $externalId, array $sessionIndex): array
+    private function sources(Collection $sessions, Collection $lines, Product $product, array $sessionIndex): array
     {
         $groups = [];
         foreach ($sessions as $session) {
             [$source, $child] = $this->sourceKey($session);
             $groups[$source]['sessions'][$session->id] = $session;
             $groups[$source]['children'][$child]['sessions'][$session->id] = $session;
+            $link = $this->urls->canonical($session->entry_url ?: $product->url);
+            $groups[$source]['links'][$link]['sessions'][$session->id] = $session;
+            $groups[$source]['links'][$link]['url'] = $session->entry_url ?: $product->url;
         }
         foreach ($lines as $line) {
             $session = $sessionIndex[(int) ($line->order?->tracking_session_id ?? 0)] ?? null;
             [$source, $child] = $session ? $this->sourceKey($session) : ['', 'unspecified'];
             $groups[$source]['lines'][] = $line;
             $groups[$source]['children'][$child]['lines'][] = $line;
+            if ($session) {
+                $link = $this->urls->canonical($session->entry_url ?: $product->url);
+                $groups[$source]['links'][$link]['lines'][] = $line;
+                $groups[$source]['links'][$link]['url'] = $session->entry_url ?: $product->url;
+            }
         }
 
         $rows = [];
@@ -616,13 +937,28 @@ class ZidProductPerformance
             foreach ($group['children'] ?? [] as $name => $child) {
                 $children[] = array_merge(
                     ['name' => (string) $name],
-                    $this->sourceMetrics(collect(array_values($child['sessions'] ?? [])), collect($child['lines'] ?? []), $externalId),
+                    $this->sourceMetrics(collect(array_values($child['sessions'] ?? [])), collect($child['lines'] ?? []), $product),
                 );
             }
             usort($children, fn (array $a, array $b) => $b['visits'] <=> $a['visits']);
+            $links = [];
+            foreach ($group['links'] ?? [] as $link) {
+                $links[] = array_merge(
+                    [
+                        'entry_url' => (string) ($link['url'] ?? ''),
+                        'name' => (string) ($link['url'] ?? ''),
+                    ],
+                    $this->sourceMetrics(collect(array_values($link['sessions'] ?? [])), collect($link['lines'] ?? []), $product),
+                );
+            }
+            usort($links, fn (array $a, array $b) => $b['visits'] <=> $a['visits']);
             $rows[] = array_merge(
-                ['source' => $source === '' ? null : (string) $source, 'children' => $children],
-                $this->sourceMetrics(collect(array_values($group['sessions'] ?? [])), collect($group['lines'] ?? []), $externalId),
+                [
+                    'source' => $source === '' ? null : (string) $source,
+                    'children' => $children,
+                    'links' => $links,
+                ],
+                $this->sourceMetrics(collect(array_values($group['sessions'] ?? [])), collect($group['lines'] ?? []), $product),
             );
         }
         usort($rows, fn (array $a, array $b) => $b['visits'] <=> $a['visits']);
@@ -646,9 +982,9 @@ class ZidProductPerformance
      * @param  Collection<int, OrderItem>  $lines
      * @return array<string, mixed>
      */
-    private function sourceMetrics(Collection $sessions, Collection $lines, string $externalId): array
+    private function sourceMetrics(Collection $sessions, Collection $lines, Product $product): array
     {
-        $measured = $this->measure($sessions, $lines, $externalId);
+        $measured = $this->measure($sessions, $this->eligibleLines($lines), $product, $lines);
 
         return [
             'unique_visitors' => $measured['unique_visitors'],
@@ -665,11 +1001,11 @@ class ZidProductPerformance
      * @param  Collection<int, OrderItem>  $allLines
      * @return array<string, mixed>
      */
-    private function behavior(array $measured, Collection $sessions, Collection $allLines): array
+    private function behavior(array $measured, Collection $sessions, Collection $allLines, Product $product): array
     {
         $summary = $measured['summary'];
         $visits = $summary['visits'];
-        $within30 = $this->purchasedWithin30Days($sessions, $allLines);
+        $within30 = count($this->convertedVisitorIds($sessions, $allLines, $summary['identities']));
         $steps = [
             ['key' => 'visits', 'count' => $visits],
             ['key' => 'stayed_10s', 'count' => $summary['stayed_10s']],
@@ -684,6 +1020,9 @@ class ZidProductPerformance
         return [
             'bounce_rate' => $summary['bounce_rate'],
             'engaged_rate' => $summary['engaged_rate'],
+            'engaged_count' => $summary['engaged'],
+            'bounce_count' => $summary['bounce'],
+            'visits' => $visits,
             'steps' => array_map(function (array $step) use ($visits) {
                 $step['rate'] = $this->visits->rate((int) $step['count'], $visits);
 
@@ -693,35 +1032,58 @@ class ZidProductPerformance
     }
 
     /**
-     * @param  Collection<int, TrackingSession>  $sessions
-     * @param  Collection<int, OrderItem>  $lines
+     * @param  list<array<string, mixed>>  $rows
+     * @param  array<string, mixed>  $context
+     * @return list<array<string, mixed>>
      */
-    private function purchasedWithin30Days(Collection $sessions, Collection $lines): int
+    private function categoryRows(Store $store, array $rows, array $context, Carbon $from, Carbon $to): array
     {
-        $byVisitor = [];
-        foreach ($lines as $line) {
-            $visitorId = (int) ($line->order ? ($this->visits->orderIdentity($line->order) ?? 0) : 0);
-            $orderedAt = $line->order?->ordered_at;
-            if ($visitorId > 0 && $orderedAt) {
-                $byVisitor[$visitorId][] = $orderedAt;
-            }
+        $byId = [];
+        foreach ($rows as $row) {
+            $byId[$row['id']] = $row;
         }
 
-        $buyers = [];
-        foreach ($sessions as $session) {
-            $identity = $this->visits->identity($session);
-            if ($identity === null || isset($buyers[$identity]) || ! $session->started_at) {
-                continue;
-            }
-            $until = $session->started_at->copy()->addDays(30);
-            foreach ($byVisitor[$identity] ?? [] as $orderedAt) {
-                if ($orderedAt->betweenIncluded($session->started_at, $until)) {
-                    $buyers[$identity] = true;
-                    break;
+        $categories = StoreCategory::query()
+            ->where('store_id', $store->id)
+            ->with('products')
+            ->orderBy('name')
+            ->get();
+
+        $result = [];
+        foreach ($categories as $category) {
+            $productIds = $category->products->pluck('id')->all();
+            $visitors = [];
+            $buyers = [];
+            $sales = 0.0;
+            $count = 0;
+            foreach ($productIds as $productId) {
+                $row = $byId[$productId] ?? null;
+                if (! $row) {
+                    continue;
                 }
+                $count++;
+                foreach ($row['visitor_ids'] as $id) {
+                    $visitors[$id] = true;
+                }
+                foreach ($row['buyer_ids'] as $id) {
+                    $buyers[$id] = true;
+                }
+                $sales += (float) $row['sales'];
             }
+            $unique = count($visitors);
+            $buyerCount = count($buyers);
+            $result[] = [
+                'name' => $category->name,
+                'products_count' => $count,
+                'unique_visitors' => $unique,
+                'buyers' => $buyerCount,
+                'conversion_rate' => $this->visits->rate($buyerCount, $unique),
+                'sales' => round($sales, 2),
+            ];
         }
 
-        return count($buyers);
+        usort($result, fn (array $a, array $b) => $b['products_count'] <=> $a['products_count']);
+
+        return $result;
     }
 }

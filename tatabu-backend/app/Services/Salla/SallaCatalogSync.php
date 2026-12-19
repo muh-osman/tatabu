@@ -3,6 +3,7 @@
 namespace App\Services\Salla;
 
 use App\Models\Store;
+use App\Services\Catalog\ProductCategorySync;
 use App\Services\StoreTokenService;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -12,6 +13,7 @@ class SallaCatalogSync
     public function __construct(
         private readonly StoreTokenService $tokens,
         private readonly SallaProductMapper $products,
+        private readonly ProductCategorySync $categories,
     ) {}
 
     public function sync(Store $store, int $pages = 5): int
@@ -56,7 +58,29 @@ class SallaCatalogSync
             $page++;
         } while ($page <= $totalPages && $page <= $pages);
 
+        $this->syncCategories($store);
+
         return $saved;
+    }
+
+    private function syncCategories(Store $store): void
+    {
+        $response = Http::withToken($store->access_token)
+            ->acceptJson()
+            ->timeout(8)
+            ->get('https://api.salla.dev/admin/v2/categories', [
+                'page' => 1,
+                'per_page' => 60,
+            ]);
+
+        if (! $response->successful()) {
+            return;
+        }
+
+        $rows = $response->json('data');
+        if (is_array($rows) && $rows !== []) {
+            $this->categories->syncStoreList($store, array_values($rows));
+        }
     }
 
     public function syncQuietly(Store $store, int $pages = 5): void

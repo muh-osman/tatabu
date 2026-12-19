@@ -82,10 +82,14 @@ class CollectController extends Controller
         }
 
         if ($validated['type'] === 'event' && ! empty($validated['event_type'])) {
+            $meta = is_array($validated['meta'] ?? null) ? $validated['meta'] : [];
+            if (! isset($meta['url']) || $meta['url'] === '') {
+                $meta['url'] = $validated['url'];
+            }
             $this->sessionResolver->recordEvent(
                 $session,
                 $validated['event_type'],
-                $validated['meta'] ?? null,
+                $meta,
                 $now
             );
         }

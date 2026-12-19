@@ -1,29 +1,24 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
 import { endOfMonth, format, startOfMonth, subDays, subMonths } from 'date-fns'
+import { CalendarDays, Search } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { CategoryTable } from '@/components/products/CategoryTable'
 import { InsightCards } from '@/components/products/InsightCards'
 import { ProductReport } from '@/components/products/ProductReport'
 import { ProductTable } from '@/components/products/ProductTable'
-import { CardHelpDialog, OrderDialog, RulesDialog } from '@/components/products/RulesDialog'
+import { CardHelpDialog } from '@/components/products/RulesDialog'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { Input, Select } from '@/components/ui/input'
-import { api, getSallaStoreId, getZidStoreId, isZidAnalyticsPath, type ProductInsightRules, type Store } from '@/lib/api'
+import { Input, Label, Select } from '@/components/ui/input'
+import { api, getSallaStoreId, getZidStoreId, isZidAnalyticsPath, type Store } from '@/lib/api'
 import { getCommonCopy } from '@/lib/i18n/appCopy'
 import { getProductsCopy } from '@/lib/i18n/dashboardCopy'
 import {
-  CARD_ORDER,
-  COLUMN_KEYS,
   DEFAULT_COLUMNS,
   applyProductFilters,
-  categoryNames,
-  loadCardOrder,
-  loadColumns,
   rowsForCard,
-  saveCardOrder,
-  saveColumns,
+  shortProductName,
   sortProducts,
   type SortKey,
 } from '@/lib/productInsights'
@@ -39,26 +34,19 @@ export function ProductsPage() {
   const { lang } = usePublicLang()
   const copy = getProductsCopy(lang)
   const common = getCommonCopy(lang)
-  const queryClient = useQueryClient()
   const [preset, setPreset] = useState('30')
   const [from, setFrom] = useState(format(subDays(new Date(), 29), 'yyyy-MM-dd'))
   const [to, setTo] = useState(format(new Date(), 'yyyy-MM-dd'))
   const [soldDays, setSoldDays] = useState(30)
   const [search, setSearch] = useState('')
-  const [stock, setStock] = useState<'all' | 'in' | 'out'>('all')
-  const [category, setCategory] = useState('')
+  const [suggestOpen, setSuggestOpen] = useState(false)
   const [selectedCard, setSelectedCard] = useState('')
   const [mode, setMode] = useState<'products' | 'categories'>('products')
   const [reportId, setReportId] = useState<number | null>(null)
   const [sortKey, setSortKey] = useState<SortKey>('last_view_at')
   const [direction, setDirection] = useState(-1)
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(25)
-  const [columns, setColumns] = useState(loadColumns)
-  const [cardOrder, setCardOrder] = useState(loadCardOrder)
-  const [rulesOpen, setRulesOpen] = useState(false)
-  const [cardsOpen, setCardsOpen] = useState(false)
-  const [columnsOpen, setColumnsOpen] = useState(false)
+  const [pageSize, setPageSize] = useState(10)
   const [helpCard, setHelpCard] = useState<string | null>(null)
   const range = useMemo(() => getRange(preset, from, to), [preset, from, to])
 
@@ -78,24 +66,20 @@ export function ProductsPage() {
     queryFn: () => api.productReport(reportId as number, range),
     enabled: Boolean(store && reportId),
   })
-  const rulesMutation = useMutation({
-    mutationFn: (rules: ProductInsightRules) => api.updateProductInsightRules(rules),
-    onSuccess: async () => {
-      setRulesOpen(false)
-      await queryClient.invalidateQueries({ queryKey: ['products'] })
-    },
-  })
 
   const rows = productsQuery.data?.data ?? []
-  const categories = categoryNames(rows)
+  const categories = productsQuery.data?.categories ?? []
   const filtered = useMemo(
-    () => applyProductFilters(rows, search, stock, category),
-    [rows, search, stock, category],
+    () => applyProductFilters(productsQuery.data?.data ?? [], search),
+    [productsQuery.data, search],
   )
   const tableRows = useMemo(
     () => sortProducts(rowsForCard(filtered, selectedCard), sortKey, direction),
     [filtered, selectedCard, sortKey, direction],
   )
+  const suggestions = suggestOpen && search.trim()
+    ? rows.filter((row) => applyProductFilters([row], search).length > 0).slice(0, 8)
+    : []
 
   if (meQuery.isLoading) return <p className="text-sm text-[var(--color-muted-foreground)]">{copy.loading}</p>
 
@@ -111,66 +95,79 @@ export function ProductsPage() {
     setSelectedCard((current) => (current === card ? '' : card))
   }
 
-  function moveCard(key: string, delta: -1 | 1) {
-    setCardOrder((order) => {
-      const index = order.indexOf(key)
-      const nextIndex = index + delta
-      if (index < 0 || nextIndex < 0 || nextIndex >= order.length) return order
-      const next = [...order]
-      const [item] = next.splice(index, 1)
-      next.splice(nextIndex, 0, item)
-      saveCardOrder(next)
-      return next
-    })
-  }
-
-  function toggleColumn(key: string) {
-    setColumns((current) => {
-      const next = current.includes(key) ? current.filter((item) => item !== key) : [...current, key]
-      const saved = next.length > 0 ? next : [...DEFAULT_COLUMNS]
-      saveColumns(saved)
-      return saved
-    })
-  }
-
-  const cardLabels = Object.fromEntries(CARD_ORDER.map((card) => [card, copy.cards[card].label]))
   const selectedLabel = selectedCard ? copy.cards[selectedCard as keyof typeof copy.cards]?.label : ''
 
   return (
-    <div className="min-w-0 space-y-5">
+    <div className="min-w-0 space-y-6">
       <div>
         <h1 className="text-xl font-bold sm:text-2xl">{copy.title}</h1>
-        <p className="mt-2 max-w-3xl text-sm leading-7 text-[var(--color-muted-foreground)]">{copy.subtitle}</p>
+        <p className="mt-1 text-sm text-[var(--color-muted-foreground)]">{copy.subtitle}</p>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Input className="w-full sm:w-72" value={search} placeholder={copy.search} onChange={(event) => { setSearch(event.target.value); setPage(1) }} />
-        <Select className="w-40" value={preset} onChange={(event) => { setPreset(event.target.value); setPage(1) }}>
-          <option value="today">{common.today}</option>
-          <option value="yesterday">{common.yesterday}</option>
-          <option value="month">{common.thisMonth}</option>
-          <option value="lastmonth">{common.lastMonth}</option>
-          <option value="30">{copy.last30}</option>
-          <option value="all">{copy.allTime}</option>
-          <option value="custom">{copy.custom}</option>
-        </Select>
-        <Select className="w-36" value={stock} onChange={(event) => { setStock(event.target.value as 'all' | 'in' | 'out'); setPage(1) }}>
-          <option value="all">{copy.stockAll}</option>
-          <option value="in">{copy.stockIn}</option>
-          <option value="out">{copy.stockOut}</option>
-        </Select>
-        <Select className="w-44" value={category} onChange={(event) => { setCategory(event.target.value); setPage(1) }}>
-          <option value="">{copy.allCategories}</option>
-          {categories.map((name) => <option key={name} value={name}>{name}</option>)}
-        </Select>
-        <Select className="w-56" value={sortKey} onChange={(event) => { setSortKey(event.target.value as SortKey); setDirection(-1); setPage(1) }}>
-          {Object.entries(copy.sorts).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </Select>
-        <Button variant="outline" onClick={() => setColumnsOpen(true)}>{copy.customizeColumns}</Button>
-        <Button variant="outline" onClick={() => setCardsOpen(true)}>{copy.customizeCards}</Button>
-        <Button variant="outline" onClick={() => setRulesOpen(true)}>{copy.rules}</Button>
-        <Button variant="outline" onClick={() => { setMode('categories'); setReportId(null); setSelectedCard('categories') }}>{copy.categories}</Button>
-      </div>
+      <section className="rounded-2xl border bg-white p-3 shadow-sm">
+        <div className="grid gap-3 lg:grid-cols-[minmax(0,1.5fr)_minmax(9rem,0.8fr)]">
+          <div className="relative">
+            <Label className="mb-1.5 block text-xs text-[var(--color-muted-foreground)]">{copy.searchLabel}</Label>
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-2.5 start-3 size-4 text-[var(--color-muted-foreground)]" />
+              <Input
+                className="ps-9"
+                value={search}
+                placeholder={copy.search}
+                aria-label={copy.search}
+                autoComplete="off"
+                onChange={(event) => {
+                  setSuggestOpen(true)
+                  setSearch(event.target.value)
+                  setPage(1)
+                }}
+                onFocus={() => setSuggestOpen(true)}
+                onBlur={() => window.setTimeout(() => setSuggestOpen(false), 150)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') setSuggestOpen(false)
+                }}
+              />
+            </div>
+            {suggestOpen && search.trim() ? (
+              <div className="absolute z-30 mt-1 max-h-72 w-full overflow-auto rounded-xl border bg-white shadow-lg">
+                {suggestions.length > 0 ? suggestions.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="flex w-full flex-col items-start gap-0.5 px-3 py-2.5 text-start hover:bg-[var(--color-muted)]"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setSearch(item.name || '')
+                      setSuggestOpen(false)
+                      setPage(1)
+                    }}
+                  >
+                    <span className="w-full truncate text-sm font-medium">{shortProductName(item.name || copy.unnamedProduct)}</span>
+                    {item.url ? <span dir="ltr" className="w-full truncate text-start text-xs text-[var(--color-muted-foreground)]">{item.url}</span> : null}
+                  </button>
+                )) : (
+                  <p className="px-3 py-2.5 text-sm text-[var(--color-muted-foreground)]">{copy.noSuggestions}</p>
+                )}
+              </div>
+            ) : null}
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-xs text-[var(--color-muted-foreground)]">{common.period}</Label>
+            <div className="relative">
+              <CalendarDays className="pointer-events-none absolute top-2.5 start-3 size-4 text-[var(--color-muted-foreground)]" />
+              <Select className="ps-9" value={preset} onChange={(event) => { setPreset(event.target.value); setPage(1) }}>
+                <option value="today">{common.today}</option>
+                <option value="yesterday">{common.yesterday}</option>
+                <option value="month">{common.thisMonth}</option>
+                <option value="lastmonth">{common.lastMonth}</option>
+                <option value="30">{copy.last30}</option>
+                <option value="all">{copy.allTime}</option>
+                <option value="custom">{copy.custom}</option>
+              </Select>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {preset === 'custom' ? (
         <div className="flex flex-wrap items-end gap-2">
@@ -197,9 +194,9 @@ export function ProductsPage() {
       {rows.length > 0 ? (
         <>
           <InsightCards
-            order={cardOrder}
             rows={filtered}
-            categoryCount={categoryNames(filtered).length}
+            storeRows={rows}
+            categoryCount={categories.length}
             selected={selectedCard}
             copy={copy}
             onSelect={selectCard}
@@ -214,82 +211,41 @@ export function ProductsPage() {
           {reportId ? (
             reportQuery.isLoading ? <p className="text-sm">{copy.loading}</p>
               : reportQuery.isError ? <p className="text-sm text-red-600">{copy.loadFailed}</p>
-                : reportQuery.data ? <ProductReport report={reportQuery.data.data} copy={copy} onBack={() => setReportId(null)} />
+                : reportQuery.data ? <ProductReport report={reportQuery.data.data} copy={copy} lang={lang} onBack={() => setReportId(null)} />
                   : null
           ) : mode === 'categories' ? (
             <CategoryTable
-              rows={filtered}
+              rows={categories}
               copy={copy}
-              onOpen={(name) => { setCategory(name); setMode('products'); setSelectedCard(''); setPage(1) }}
+              onOpen={(name) => { setSearch(name); setMode('products'); setSelectedCard(''); setPage(1) }}
             />
           ) : (
-            <ProductTable
-              rows={tableRows}
-              columns={columns}
-              sortKey={sortKey}
-              direction={direction}
-              page={page}
-              pageSize={pageSize}
-              soldDays={soldDays}
-              copy={copy}
-              onSort={(key) => { setDirection((current) => sortKey === key ? current * -1 : -1); setSortKey(key) }}
-              onPage={setPage}
-              onPageSize={(size) => { setPageSize(size); setPage(1) }}
-              onSoldDays={setSoldDays}
-              onAnalyze={setReportId}
-            />
+            <Card className="min-w-0 overflow-hidden">
+              <CardContent className="px-3 pt-4 sm:px-6">
+                <h2 className="mb-3 text-base font-semibold">{copy.tableTitle}</h2>
+                <ProductTable
+                  rows={tableRows}
+                  columns={DEFAULT_COLUMNS}
+                  sortKey={sortKey}
+                  direction={direction}
+                  page={page}
+                  pageSize={pageSize}
+                  soldDays={soldDays}
+                  copy={copy}
+                  lang={lang}
+                  onSort={(key) => { setDirection((current) => sortKey === key ? current * -1 : -1); setSortKey(key) }}
+                  onPage={setPage}
+                  onPageSize={(size) => { setPageSize(size); setPage(1) }}
+                  onSoldDays={setSoldDays}
+                  onAnalyze={setReportId}
+                />
+              </CardContent>
+            </Card>
           )}
         </>
       ) : null}
 
-      {rulesOpen && productsQuery.data ? (
-        <RulesDialog
-          rules={productsQuery.data.rules}
-          saving={rulesMutation.isPending}
-          error={rulesMutation.error instanceof Error ? rulesMutation.error.message : null}
-          copy={copy}
-          onClose={() => setRulesOpen(false)}
-          onSave={(rules) => rulesMutation.mutate(rules)}
-        />
-      ) : null}
       {helpCard ? <CardHelpDialog card={helpCard} copy={copy} onClose={() => setHelpCard(null)} /> : null}
-      {cardsOpen ? (
-        <OrderDialog
-          title={copy.customizeCards}
-          hint={copy.cardsHint}
-          items={cardOrder}
-          labels={cardLabels}
-          copy={copy}
-          onClose={() => setCardsOpen(false)}
-          onMove={moveCard}
-        />
-      ) : null}
-      {columnsOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onMouseDown={() => setColumnsOpen(false)}>
-          <div role="dialog" aria-modal="true" className="max-h-[85vh] w-full max-w-lg overflow-auto rounded-2xl bg-white p-5" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="text-lg font-bold">{copy.customizeColumns}</h2>
-              <Button variant="outline" size="sm" onClick={() => setColumnsOpen(false)}>{copy.close}</Button>
-            </div>
-            <p className="mt-2 text-sm text-[var(--color-muted-foreground)]">{copy.columnsHint}</p>
-            <div className="mt-4 flex flex-wrap gap-2">
-              {COLUMN_KEYS.map((key) => {
-                const selected = columns.includes(key)
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    className={`rounded-full border px-3 py-1 text-sm ${selected ? 'bg-[var(--color-primary)] text-white' : ''}`}
-                    onClick={() => toggleColumn(key)}
-                  >
-                    {selected ? `${columns.indexOf(key) + 1}. ` : ''}{copy.columns[key as keyof typeof copy.columns]}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        </div>
-      ) : null}
     </div>
   )
 }
@@ -311,5 +267,5 @@ function getRange(preset: string, from: string, to: string) {
   }
   if (preset === 'all') return { from: ALL_TIME_FROM, to: format(now, 'yyyy-MM-dd') }
   if (preset === 'custom') return { from, to }
-  return { from: format(subDays(now, 29), 'yyyy-MM-dd'), to: format(now, 'yyyy-MM-dd') }
+  return { from: format(subDays(new Date(), 29), 'yyyy-MM-dd'), to: format(now, 'yyyy-MM-dd') }
 }

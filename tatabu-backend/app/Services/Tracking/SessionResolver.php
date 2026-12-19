@@ -115,16 +115,9 @@ class SessionResolver
 
     public function recordEvent(TrackingSession $session, string $type, ?array $meta, Carbon $occurredAt): EventLog
     {
-        $exists = EventLog::query()
-            ->where('tracking_session_id', $session->id)
-            ->where('type', $type)
-            ->exists();
-
-        if ($exists && in_array($type, ['scroll_50', 'whatsapp_click', 'add_to_cart', 'checkout_reached'], true)) {
-            return EventLog::query()
-                ->where('tracking_session_id', $session->id)
-                ->where('type', $type)
-                ->first();
+        $existing = $this->existingIntentEvent($session, $type, $meta);
+        if ($existing) {
+            return $existing;
         }
 
         return EventLog::query()->create([
@@ -133,6 +126,48 @@ class SessionResolver
             'meta' => $meta,
             'occurred_at' => $occurredAt,
         ]);
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $meta
+     */
+    private function existingIntentEvent(TrackingSession $session, string $type, ?array $meta): ?EventLog
+    {
+        if (! in_array($type, ['scroll_50', 'whatsapp_click', 'add_to_cart', 'checkout_reached'], true)) {
+            return null;
+        }
+
+        $events = EventLog::query()
+            ->where('tracking_session_id', $session->id)
+            ->where('type', $type)
+            ->get();
+
+        if ($type === 'checkout_reached') {
+            return $events->first();
+        }
+
+        if ($type === 'add_to_cart') {
+            $productId = (string) (($meta ?? [])['product_id'] ?? '');
+            foreach ($events as $event) {
+                $eventMeta = is_array($event->meta) ? $event->meta : [];
+                if ((string) ($eventMeta['product_id'] ?? '') === $productId) {
+                    return $event;
+                }
+            }
+
+            return null;
+        }
+
+        $url = (string) (($meta ?? [])['url'] ?? '');
+        foreach ($events as $event) {
+            $eventMeta = is_array($event->meta) ? $event->meta : [];
+            $eventUrl = (string) ($eventMeta['url'] ?? '');
+            if ($url === '' || $eventUrl === '' || $eventUrl === $url) {
+                return $event;
+            }
+        }
+
+        return null;
     }
 
     public function recordActivityPause(TrackingSession $session, Carbon $pausedAt): void

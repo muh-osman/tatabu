@@ -27,8 +27,15 @@ class ProductsController extends Controller
         $store = $this->store($request);
         [$from, $to, $soldDays] = $this->bounds($request);
 
+        $rows = $this->performance->forStore($store, $from, $to, $soldDays);
+
         return response()->json([
-            'data' => $this->performance->forStore($store, $from, $to, $soldDays),
+            'data' => array_map(function (array $row) {
+                unset($row['visitor_ids'], $row['buyer_ids']);
+
+                return $row;
+            }, $rows),
+            'categories' => $this->performance->categories($store, $from, $to, $soldDays, $rows),
             'rules' => $this->insights->normalize($store->product_insight_rules),
             'from' => $from->toDateString(),
             'to' => $to->toDateString(),

@@ -251,6 +251,7 @@ export type ProductPerformanceRow = {
   status: string
   published: boolean
   category_name: string | null
+  category_names?: string[]
   inventory_quantity: number | null
   inventory_infinite: boolean
   cost: number | null
@@ -306,12 +307,33 @@ export type ProductSourceRow = {
     conversion_rate: number | null
     sales: number
   }>
+  links?: Array<{
+    entry_url: string
+    name: string
+    unique_visitors: number
+    visits: number
+    buyers: number
+    conversion_rate: number | null
+    sales: number
+  }>
 }
 
 export type ProductBehavior = {
   bounce_rate: number | null
   engaged_rate: number | null
+  engaged_count?: number
+  bounce_count?: number
+  visits?: number
   steps: Array<{ key: string; count: number; rate: number | null }>
+}
+
+export type ProductCategoryRow = {
+  name: string
+  products_count: number
+  unique_visitors: number
+  buyers: number
+  conversion_rate: number | null
+  sales: number
 }
 
 export type ProductReport = {
@@ -323,6 +345,7 @@ export type ProductReport = {
 
 export type ProductListResponse = {
   data: ProductPerformanceRow[]
+  categories?: ProductCategoryRow[]
   rules: ProductInsightRules
   from: string
   to: string

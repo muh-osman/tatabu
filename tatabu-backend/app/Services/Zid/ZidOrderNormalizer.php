@@ -42,12 +42,13 @@ class ZidOrderNormalizer
             'visitor_id' => $marketing['visitor_id']
                 ?? $order['visitor_id']
                 ?? null,
+            'has_line_items' => array_key_exists('products', $order) && is_array($order['products']),
             'line_items' => $this->lineItems($order['products'] ?? []),
         ];
     }
 
     /**
-     * @return list<array{external_product_id: string, name: ?string, sku: ?string, quantity: int, unit_price: float, total: float}>
+     * @return list<array{external_product_id: string, name: ?string, sku: ?string, quantity: int, returned_quantity: int, unit_price: float, total: float, returned_total: float}>
      */
     protected function lineItems(mixed $products): array
     {
@@ -72,18 +73,38 @@ class ZidOrderNormalizer
             $lineTotal = array_key_exists('total', $product)
                 ? $this->money($product['total'])
                 : $unit * $quantity;
+            $returnedQty = $this->returnedQuantity($product);
+            $returnedTotal = array_key_exists('returned_total', $product) || array_key_exists('refunded_amount', $product)
+                ? $this->money($product['returned_total'] ?? $product['refunded_amount'] ?? 0)
+                : ($returnedQty > 0 ? round($unit * $returnedQty, 2) : 0.0);
 
             $items[] = [
                 'external_product_id' => $externalId,
                 'name' => $this->name($product['name'] ?? null),
                 'sku' => isset($product['sku']) ? (string) $product['sku'] : null,
                 'quantity' => $quantity,
+                'returned_quantity' => min($quantity, $returnedQty),
                 'unit_price' => $unit,
                 'total' => $lineTotal,
+                'returned_total' => $returnedTotal,
             ];
         }
 
         return $items;
+    }
+
+    /**
+     * @param  array<string, mixed>  $product
+     */
+    protected function returnedQuantity(array $product): int
+    {
+        foreach (['returned_quantity', 'quantity_returned', 'refunded_quantity', 'reversed_quantity'] as $key) {
+            if (isset($product[$key]) && is_numeric($product[$key])) {
+                return max(0, (int) $product[$key]);
+            }
+        }
+
+        return 0;
     }
 
     protected function name(mixed $value): ?string

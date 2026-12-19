@@ -69,16 +69,16 @@ webhook طلبات ومنتجات                    ├─ orders + ربط ال
 | النوع | متى |
 |---|---|
 | `page_view` | تحميل أو انتقال صفحة. قد يحمل `lcp_ms` لأول عرض، و`title` من `document.title` ويُحفظ في `page_views.title` |
-| `scroll_50` | تمرير 50٪ من الصفحة. مرة واحدة لكل نوع في الصفحة الحالية |
-| `whatsapp_click` | نقرة رابط واتساب |
-| `add_to_cart` | نقرة إضافة للسلة، أو حدث سلة `item.added`، أو حدث زد `addToCart` |
+| `scroll_50` | تمرير 50٪ من الصفحة. مرة واحدة لكل رابط صفحة، مع `meta.url` |
+| `whatsapp_click` | نقرة رابط واتساب. مرة واحدة لكل رابط صفحة، مع `meta.url` |
+| `add_to_cart` | نقرة إضافة للسلة، أو حدث سلة `item.added`، أو حدث زد `addToCart`. مرة واحدة لكل منتج |
 | `checkout_reached` | مسار checkout أو cart أو payment، أو حدث زد `startCheckout` |
 | `purchase` | صفحة شكر أو حدث زد `purchase`، مع معرّف الطلب أو رمزه إن وُجد |
 | `product_view` | صفحة منتج سلة أو زد، أو حدث سلة `product::viewed`، أو حدث زد `productView` |
 | `session_end` | إخفاء التبويب أو مغادرته |
 | `identity` | تغيّر حالة الدخول بعد إرسال الصفحة، لربط Customer ID دون إنشاء مشاهدة جديدة |
 
-أحداث `scroll_50` و`whatsapp_click` و`add_to_cart` و`checkout_reached` لا تتكرر داخل الجلسة نفسها في الخادم. `purchase` يمكن أن يُسجَّل أكثر من مرة لأن الربط يختار جلسة التصفح الأغنى.
+`checkout_reached` لا يتكرر داخل الجلسة. `add_to_cart` لا يتكرر لنفس المنتج. `scroll_50` و`whatsapp_click` لا يتكرران لنفس رابط الصفحة. `purchase` يمكن أن يُسجَّل أكثر من مرة لأن الربط يختار جلسة التصفح الأغنى. تحديث حالة الطلب بلا بنود لا يحذف `order_items`.
 
 LCP يُؤجَّل حتى 8 ثوانٍ أو حتى تصل القيمة، ثم تُرسل مع مشاهدة الصفحة.
 
@@ -139,7 +139,7 @@ Visitor → TrackingSession → PageViews + EventLogs
 - أحداث المتجر: `order.created` و`order.updated`، وتُعالج في الطابور. منتجات سلة تُحفظ عبر webhooks المنتجات وخدمات `Salla/*`.
 - سكربت المتجر يقرأ معرّف المتجر من SDK سلة ثم يحمّل `tracker.js`.
 - تجديد التوكن عبر `RefreshSallaTokenJob`.
-- أداء المنتجات على `/products`؛ إن نقص الكتالوج أو بنود الطلب يُزامَنان عند الطلب عبر `SallaPerformanceBootstrap`.
+- أداء المنتجات على `/products`؛ إن نقص الكتالوج أو بنود الطلب يُزامَنان عند الطلب عبر `SallaPerformanceBootstrap`. التصنيفات تُحفظ في `store_categories` ويُربط المنتج بأكثر من تصنيف.
 
 ### زد
 
@@ -147,7 +147,7 @@ Visitor → TrackingSession → PageViews + EventLogs
 - `POST /api/webhooks/zid` بـ Basic Auth.
 - الطلبات والمنتجات تُزامَن، وبنود الطلب في `order_items`.
 - `tracker.js` نفسه مع `data-platform="zid"`.
-- أداء المنتجات على `/zid/products` عبر نفس `ZidProductPerformance`.
+- أداء المنتجات على `/zid/products` عبر نفس `ZidProductPerformance`. غياب حالة النشر يُحفظ `unknown` ولا يُعامل نشراً.
 - `stores.logo_url` يُملأ من المنصة أو من شعار واجهة المتجر عند الحاجة.
 
 ### TikTok Ads
@@ -166,6 +166,8 @@ stores 1──N tracking_sessions
 stores 1──N tracking_links
 stores 1──N orders
 stores 1──N products
+stores 1──N store_categories
+store_categories N──N products عبر category_product
 stores N──N users عبر store_user
 
 visitors 1──N tracking_sessions
@@ -180,6 +182,7 @@ orders N──1 visitors (اختياري)
 traffic_sources
 traffic_rules
 products 1── عبر external id ── order_items
+order_items.returned_quantity / returned_total للمرتجع الجزئي
 tiktok_connections على users
 
 users 1──1 subscriptions
@@ -205,7 +208,9 @@ admin_audit_logs
 | `app/Services/Tracking/MetricsCalculator.php` | أرقام الروابط. صف الزيارات يضيف الزوار والمشترين؛ صف TikTok يبقى على الرابط الخام |
 | `app/Services/Tracking/VisitAccounting.php` | تفاعل وارتداد وزوار فريدون المشتركة بين الزيارات والمنتجات |
 | `app/Services/Zid/ZidProductPerformance.php` | أرقام أداء المنتجات لسلة وزد |
-| `app/Services/Zid/ProductInsightRules.php` | قواعد رؤى المنتجات |
+| `app/Services/Zid/ProductInsightRules.php` | قواعد بطاقات المنتجات الـ 15 |
+| `app/Services/Tracking/OrderEligibility.php` | أهلية الطلب وصافي الكمية والقيمة بعد الملغى والمرتجع |
+| `app/Services/Catalog/ProductCategorySync.php` | حفظ تصنيفات المتجر وربط المنتج |
 | `app/Services/Salla/SallaPerformanceBootstrap.php` | مزامنة كتالوج وبنود سلة عند الحاجة |
 | `app/Http/Controllers/Api/AdminBillingController.php` | مشتركون وخطط ومدفوعات وسجل تدقيق |
 | `tatabu-frontend/src/App.tsx` | مسارات اللوحة |

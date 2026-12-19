@@ -3,18 +3,24 @@
 namespace App\Actions\Order;
 
 use App\Actions\BaseAction;
+use App\Jobs\ProcessOrderWebhookJob;
+use App\Models\Store;
 
-/**
- * @property string merchant example "674390266"
- * @property string created_at example "2021-06-02 22:17:06"
- * @property string event example "order.cancelled"
- * @property array data @see
- *     https://docs.salla.dev/docs/merchent/openapi.json/components/schemas/OrderShipmentCreatedWebhookResponse
- */
 class Cancelled extends BaseAction
 {
-    public function handle()
+    public function handle(): void
     {
-        // you can do whatever you want
+        $this->sync();
+    }
+
+    protected function sync(): void
+    {
+        $store = Store::query()->where('salla_store_id', (int) $this->merchant)->first();
+
+        if (! $store) {
+            return;
+        }
+
+        ProcessOrderWebhookJob::dispatch($store->id, $this->data, $this->event);
     }
 }

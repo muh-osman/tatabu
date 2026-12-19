@@ -275,6 +275,33 @@ export function displayUrl(url?: string | null) {
   return url
 }
 
+export function formatProductAgo(value?: string | null, lang: PublicLang = 'ar') {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  const en = lang === 'en'
+  const minutes = Math.max(0, Math.floor((Date.now() - date.getTime()) / 60000))
+  if (minutes < 60) return en ? 'Less than an hour' : 'أقل من ساعة'
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) {
+    if (hours === 1) return en ? '1 hour ago' : 'قبل ساعة'
+    if (hours === 2) return en ? '2 hours ago' : 'قبل ساعتين'
+    return en ? `${formatNumber(hours)} hours ago` : `قبل ${formatNumber(hours)} ساعات`
+  }
+  const days = Math.floor(hours / 24)
+  if (days === 1) return en ? '1 day ago' : 'قبل يوم'
+  if (days === 2) return en ? '2 days ago' : 'قبل يومين'
+  if (days <= 10) return en ? `${formatNumber(days)} days ago` : `قبل ${formatNumber(days)} أيام`
+  return en ? `${formatNumber(days)} days ago` : `قبل ${formatNumber(days)} يوماً`
+}
+
+export function formatProductPrice(value: number | null, currency: string | null) {
+  if (value == null) return '—'
+  const amount = formatMoneyAmount(value)
+  if (!currency || currency === 'SAR') return `${amount} ر.س`
+  return `${amount} ${currency}`
+}
+
 export function formatRelativeAgo(value?: string | null, lang: PublicLang = 'ar') {
   if (!value) return '—'
   const date = new Date(value)
