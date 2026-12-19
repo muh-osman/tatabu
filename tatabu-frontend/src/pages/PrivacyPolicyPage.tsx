@@ -13,7 +13,7 @@ function PrivacyAr() {
     <article className="min-w-0 space-y-6">
       <header className="space-y-2">
         <h1 className="text-2xl font-bold sm:text-3xl">سياسة الخصوصية</h1>
-        <p className="text-sm text-[var(--color-muted-foreground)]">آخر تحديث: 2 سبتمبر 2026</p>
+        <p className="text-sm text-[var(--color-muted-foreground)]">آخر تحديث: 19 ديسمبر 2026</p>
       </header>
 
       <section className="space-y-6 text-sm leading-7 sm:text-base">
@@ -36,6 +36,7 @@ function PrivacyAr() {
           <p className="font-semibold">من زوّار المتجر (عبر سكربت التتبع):</p>
           <ul className="list-disc space-y-1 ps-5">
             <li>معرّف زائر عشوائي (UUID) يُحفظ في المتصفح لمدة تصل إلى 365 يوماً عبر ملف تعريف ارتباط باسم <span dir="ltr">_tatabu_vid</span> وlocalStorage.</li>
+            <li>معرّف عميل المنصة عند تسجيل الدخول في متجر سلة أو زد، لربط زيارات الحساب نفسه واحتسابه زائراً فريداً واحداً. لا نجمع الاسم أو البريد أو الجوال من سكربت التتبع.</li>
             <li>معرّف جلسة مؤقت في المتصفح، يُجدَّد بعد 30 دقيقة من عدم النشاط.</li>
             <li>عنوان الصفحة (URL)، وقت المشاهدة، مدة البقاء، ومؤشر أداء الصفحة (LCP) إن وُجد.</li>
             <li>أحداث تفاعل: التمرير لنصف الصفحة، النقر على واتساب، الإضافة للسلة، الوصول للدفع، وإتمام الشراء.</li>
@@ -47,7 +48,7 @@ function PrivacyAr() {
           <p className="font-semibold">من طلبات سلة (عبر Webhooks بعد التثبيت):</p>
           <ul className="list-disc space-y-1 ps-5">
             <li>رقم الطلب، حالته، قيمته، وتاريخه.</li>
-            <li>اسم العميل ورقم الجوال إن أرسلتهما سلة مع الطلب، لعرضهما في لوحة رحلة الشراء.</li>
+            <li>اسم العميل ورقم الجوال ومعرّف العميل إن أرسلتها المنصة مع الطلب، لعرض الرحلة وربط الحساب.</li>
           </ul>
           <p className="font-semibold">من حساب التاجر في لوحة تتبع:</p>
           <ul className="list-disc space-y-1 ps-5">
@@ -59,7 +60,7 @@ function PrivacyAr() {
         <Section title="3. كيف نستخدم البيانات">
           <ul className="list-disc space-y-1 ps-5">
             <li>عرض رحلة الشراء، أداء الروابط، وقمع التحويل داخل لوحة التاجر فقط.</li>
-            <li>ربط الطلب بجلسات الزائر عندما يتوفر معرّف الزائر أو حدث الشراء.</li>
+            <li>ربط الطلب بجلسات الزائر عندما يتوفر معرّف الزائر أو حدث الشراء، وتوحيد زيارات الحساب نفسه عند توفر معرّف العميل.</li>
             <li>تشغيل الحساب، وربط المتاجر والمنصات، وإرسال رسائل إعادة تعيين كلمة المرور ورموز ربط المتجر.</li>
             <li>تحسين استقرار الخدمة ومعالجة الأعطال التقنية.</li>
           </ul>
@@ -129,7 +130,7 @@ function PrivacyEn() {
     <article className="min-w-0 space-y-6 text-left">
       <header className="space-y-2">
         <h1 className="text-2xl font-bold sm:text-3xl">Privacy Policy</h1>
-        <p className="text-sm text-[var(--color-muted-foreground)]">Last updated: 2 September 2026</p>
+        <p className="text-sm text-[var(--color-muted-foreground)]">Last updated: 19 December 2026</p>
       </header>
 
       <section className="space-y-6 text-sm leading-7 sm:text-base">
@@ -154,13 +155,14 @@ function PrivacyEn() {
           <p>
             <strong>From store visitors</strong> (via our tracker): a random visitor UUID in a cookie named{' '}
             <span dir="ltr">_tatabu_vid</span> (up to 365 days) and localStorage; a session id that expires after 30
-            minutes of inactivity; page URL, view time, duration, optional LCP; and events such as 50% scroll, WhatsApp
+            minutes of inactivity; the store platform customer id when the shopper is logged in, used to join visits of
+            the same account into one unique visitor; page URL, view time, duration, optional LCP; and events such as 50% scroll, WhatsApp
             click, add to cart, checkout, and purchase. We do not use device fingerprinting and we do not collect
-            visitor passwords or payment details from the storefront.
+            visitor passwords or payment details from the storefront. The tracker does not send the shopper name, email, or phone.
           </p>
           <p>
-            <strong>From Salla order webhooks:</strong> order id, status, total, date, and customer name/phone when
-            Salla sends them, so they can appear on the journey dashboard.
+            <strong>From Salla order webhooks:</strong> order id, status, total, date, and customer id/name/phone when
+            Salla sends them, so they can appear on the journey dashboard and join the same account identity.
           </p>
           <p>
             <strong>From merchant accounts:</strong> name, email, hashed password, and Salla connection tokens stored

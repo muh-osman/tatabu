@@ -110,6 +110,7 @@
       Object.assign(
         {
           visitor_id: getVisitorId(),
+          customer_id: cachedCustomerId || undefined,
           url: location.href,
           referrer: document.referrer || '',
           timestamp: new Date().toISOString(),
@@ -134,8 +135,117 @@
     }).catch(function () {});
   }
 
+  function normalizeCustomerId(value) {
+    if (value == null) return null;
+    var id = String(value).trim();
+    if (!id || id === '0' || id === 'null' || id === 'undefined') return null;
+    return id.slice(0, 80);
+  }
+
+  function readSallaCustomerId() {
+    try {
+      var salla = window.salla;
+      if (!salla || !salla.config || typeof salla.config.get !== 'function') return null;
+      if (typeof salla.config.isGuest === 'function' && salla.config.isGuest()) return null;
+      var type = salla.config.get('user.type');
+      if (type === 'guest') return null;
+      return normalizeCustomerId(salla.config.get('user.id'));
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function readZidCustomerIdSync() {
+    try {
+      var auth = window.customerAuthState || {};
+      if (auth.isGuest === true && auth.isAuthenticated !== true) return null;
+      if (auth.isAuthenticated === false) return null;
+      if (window.customer && window.customer.id) return normalizeCustomerId(window.customer.id);
+    } catch (e) {}
+    return null;
+  }
+
+  function fetchZidAccountId() {
+    return fetch(location.origin + '/api/v1/account', {
+      method: 'GET',
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    })
+      .then(function (response) {
+        if (!response.ok) return null;
+        return response.json();
+      })
+      .then(function (data) {
+        return data && data.id ? normalizeCustomerId(data.id) : null;
+      })
+      .catch(function () {
+        return null;
+      });
+  }
+
+  function lookupCustomerId() {
+    if (platform === 'zid') {
+      var syncId = readZidCustomerIdSync();
+      if (syncId) return Promise.resolve(syncId);
+      var auth = window.customerAuthState || {};
+      if (auth.isAuthenticated === false || (auth.isGuest === true && auth.isAuthenticated !== true)) {
+        return Promise.resolve(null);
+      }
+      if (window.customerAsync && typeof window.customerAsync.then === 'function') {
+        return window.customerAsync
+          .then(function (customer) {
+            return customer && customer.id ? normalizeCustomerId(customer.id) : fetchZidAccountId();
+          })
+          .catch(function () {
+            return fetchZidAccountId();
+          });
+      }
+      if (auth.isAuthenticated === true) return fetchZidAccountId();
+      return Promise.resolve(null);
+    }
+
+    var sallaId = readSallaCustomerId();
+    if (sallaId) return Promise.resolve(sallaId);
+
+    return new Promise(function (resolve) {
+      var tries = 0;
+      function check() {
+        tries += 1;
+        var id = readSallaCustomerId();
+        if (id || (window.salla && window.salla.config) || tries > 20) {
+          resolve(id);
+          return;
+        }
+        setTimeout(check, 250);
+      }
+      if (window.salla && typeof window.salla.onReady === 'function') {
+        window.salla.onReady(function () {
+          resolve(readSallaCustomerId());
+        });
+      }
+      check();
+    });
+  }
+
+  function refreshCustomerId() {
+    customerLookup = lookupCustomerId().then(function (id) {
+      var next = id || null;
+      var shouldStitch = next && lastSentCustomerId !== next;
+      cachedCustomerId = next;
+      if (shouldStitch) {
+        send({ type: 'identity' });
+      }
+      lastSentCustomerId = next;
+      return next;
+    });
+    return customerLookup;
+  }
+
   var sentEvents = {};
   var lastTrackedUrl = '';
+  var cachedCustomerId = null;
+  var customerLookup = null;
+  var lastSentCustomerId = undefined;
   var lcpObserver = null;
   var pendingLcpMs = null;
   var pageViewTimer = null;
@@ -200,6 +310,11 @@
       if (pendingLcpMs != null) sendOnce();
     }, 100);
     pageViewTimer = setTimeout(sendOnce, 8000);
+    if (customerLookup && typeof customerLookup.then === 'function') {
+      customerLookup.then(function () {
+        if (pendingLcpMs != null) sendOnce();
+      });
+    }
   }
 
   function trackEvent(type, meta) {
@@ -319,6 +434,7 @@
   function trackCurrentPage() {
     if (location.href === lastTrackedUrl) return;
     lastTrackedUrl = location.href;
+    refreshCustomerId();
     resetPageEvents();
     startLcpObserver();
     schedulePageView();
@@ -412,7 +528,11 @@
   function init() {
     if (!storeId && platform !== 'zid') return;
 
+    refreshCustomerId();
     trackCurrentPage();
+    window.addEventListener('vitrin:auth:success', function () {
+      refreshCustomerId();
+    });
 
     window.addEventListener('scroll', onScroll, { passive: true });
     document.addEventListener('click', onClick, true);
@@ -427,6 +547,7 @@
         send({ type: 'session_end' });
       } else {
         getOrCreateSessionId();
+        refreshCustomerId();
         trackCurrentPage();
       }
     });

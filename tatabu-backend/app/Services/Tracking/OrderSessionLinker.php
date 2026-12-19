@@ -16,14 +16,42 @@ class OrderSessionLinker
         $session = $this->findSession($order, $store, $webhookData);
 
         if (! $session) {
-            return $order;
+            $identities = app(IdentityResolver::class);
+            $platformCustomerId = $identities->normalizeCustomerId(
+                $webhookData['customer']['id'] ?? $order->platform_customer_id ?? null
+            );
+            if ($platformCustomerId) {
+                $identity = $identities->identityForCustomer($store, $platformCustomerId, $order->ordered_at ?? now(), true);
+                $order->update([
+                    'platform_customer_id' => $platformCustomerId,
+                    'identity_id' => $identity?->id,
+                ]);
+            }
+
+            return $order->fresh() ?? $order;
         }
 
         $visitor = $session->visitor;
+        $identities = app(IdentityResolver::class);
+        $platformCustomerId = $identities->normalizeCustomerId(
+            $webhookData['customer']['id'] ?? $order->platform_customer_id ?? null
+        );
+
+        if ($platformCustomerId && $visitor) {
+            $identities->attachCustomer($store, $visitor, $platformCustomerId, $order->ordered_at ?? now());
+            $visitor->refresh();
+            $session->refresh();
+        }
+
+        $identityId = $session->identity_id
+            ?: $visitor?->identity_id
+            ?: ($platformCustomerId ? $identities->identityForCustomer($store, $platformCustomerId, null, true)?->id : null);
 
         $order->forceFill([
             'tracking_session_id' => $session->id,
             'visitor_id' => $visitor->id,
+            'identity_id' => $identityId,
+            'platform_customer_id' => $platformCustomerId ?: $order->platform_customer_id,
         ]);
 
         $summary = JourneyAttribution::summary($order);
@@ -31,6 +59,8 @@ class OrderSessionLinker
         $order->update([
             'tracking_session_id' => $session->id,
             'visitor_id' => $visitor->id,
+            'identity_id' => $identityId,
+            'platform_customer_id' => $platformCustomerId ?: $order->platform_customer_id,
             'first_entry_url' => $summary['first_entry_url'],
             'last_entry_url' => $summary['last_entry_url'],
             'sessions_count' => $summary['sessions_count'],

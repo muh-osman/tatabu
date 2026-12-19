@@ -18,18 +18,34 @@ class JourneyAttribution
      */
     public static function sessionsForOrder(Order $order, ?int $visitorId = null): Collection
     {
+        $orderedAt = $order->ordered_at ?? now();
+        $purchaseSessionId = $order->tracking_session_id;
+        $identityId = $visitorId === null
+            ? app(IdentityResolver::class)->orderIdentityId($order)
+            : null;
         $visitorId ??= $order->visitor_id;
 
-        if (! $visitorId) {
+        if (! $identityId && ! $visitorId) {
             return new EloquentCollection();
         }
 
-        $orderedAt = $order->ordered_at ?? now();
-        $purchaseSessionId = $order->tracking_session_id;
-
         return TrackingSession::query()
             ->where('store_id', $order->store_id)
-            ->where('visitor_id', $visitorId)
+            ->where(function ($query) use ($identityId, $visitorId) {
+                if ($identityId) {
+                    $query->where('identity_id', $identityId)
+                        ->orWhere(function ($inner) use ($identityId, $visitorId) {
+                            $inner->whereNull('identity_id');
+                            if ($visitorId) {
+                                $inner->where('visitor_id', $visitorId);
+                            } else {
+                                $inner->whereRaw('1 = 0');
+                            }
+                        });
+                } elseif ($visitorId) {
+                    $query->where('visitor_id', $visitorId);
+                }
+            })
             ->where(function ($query) use ($orderedAt, $purchaseSessionId) {
                 $query->where('started_at', '<=', $orderedAt);
 

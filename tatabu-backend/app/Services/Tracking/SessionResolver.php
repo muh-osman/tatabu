@@ -17,9 +17,10 @@ class SessionResolver
     public function __construct(
         private TrafficClassifier $trafficClassifier,
         private TrackingLinkMatcher $trackingLinks,
+        private IdentityResolver $identities,
     ) {}
 
-    public function resolve(Store $store, string $visitorUuid, string $currentUrl, ?Carbon $now = null, ?string $referrer = null): array
+    public function resolve(Store $store, string $visitorUuid, string $currentUrl, ?Carbon $now = null, ?string $referrer = null, ?string $customerId = null): array
     {
         $now = $now ?? now();
 
@@ -27,6 +28,16 @@ class SessionResolver
             ['visitor_id' => $visitorUuid, 'store_id' => $store->id],
             ['first_seen_at' => $now]
         );
+
+        $normalizedCustomerId = $this->identities->normalizeCustomerId($customerId);
+        $previousCustomerId = filled($visitor->last_customer_id) ? (string) $visitor->last_customer_id : null;
+        $identity = $this->identities->resolve($store, $visitor, $normalizedCustomerId, $now);
+        $visitor->refresh();
+
+        $sessionCustomerId = $normalizedCustomerId ?? (filled($visitor->last_customer_id) ? (string) $visitor->last_customer_id : null);
+        $switchedAccount = $normalizedCustomerId !== null
+            && $previousCustomerId !== null
+            && $previousCustomerId !== $normalizedCustomerId;
 
         $session = TrackingSession::query()
             ->where('store_id', $store->id)
@@ -36,6 +47,11 @@ class SessionResolver
             ->first();
 
         if ($session && $session->last_activity_at->diffInMinutes($now) >= self::SESSION_TIMEOUT_MINUTES) {
+            $session->update(['ended_at' => $session->last_activity_at]);
+            $session = null;
+        }
+
+        if ($session && $switchedAccount && filled($session->customer_id) && (string) $session->customer_id !== $normalizedCustomerId) {
             $session->update(['ended_at' => $session->last_activity_at]);
             $session = null;
         }
@@ -53,6 +69,8 @@ class SessionResolver
             $session = TrackingSession::query()->create([
                 'session_id' => (string) Str::uuid(),
                 'visitor_id' => $visitor->id,
+                'identity_id' => $identity->id,
+                'customer_id' => $sessionCustomerId,
                 'store_id' => $store->id,
                 'tracking_link_id' => $trackingLinkId,
                 'entry_url' => $entryUrl,
@@ -61,7 +79,11 @@ class SessionResolver
                 ...$classification,
             ]);
         } else {
-            $session->update(['last_activity_at' => $now]);
+            $session->update([
+                'last_activity_at' => $now,
+                'identity_id' => $identity->id,
+                'customer_id' => $sessionCustomerId ?? $session->customer_id,
+            ]);
         }
 
         return ['visitor' => $visitor, 'session' => $session];

@@ -385,7 +385,7 @@ class ZidProductPerformance
     {
         $ids = [];
         foreach ($lines as $line) {
-            $visitorId = $line->order?->visitor_id;
+            $visitorId = $line->order ? $this->visits->orderIdentity($line->order) : null;
             if ($visitorId) {
                 $ids[(int) $visitorId] = true;
             }
@@ -700,7 +700,7 @@ class ZidProductPerformance
     {
         $byVisitor = [];
         foreach ($lines as $line) {
-            $visitorId = (int) ($line->order?->visitor_id ?? 0);
+            $visitorId = (int) ($line->order ? ($this->visits->orderIdentity($line->order) ?? 0) : 0);
             $orderedAt = $line->order?->ordered_at;
             if ($visitorId > 0 && $orderedAt) {
                 $byVisitor[$visitorId][] = $orderedAt;

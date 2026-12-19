@@ -28,6 +28,7 @@ class ZidOrderNormalizer
             'id' => $order['id'] ?? $order['invoice_number'] ?? $order['order_id'] ?? null,
             'code' => is_string($code) && $code !== '' ? $code : null,
             'customer' => [
+                'id' => $customer['id'] ?? $order['customer_id'] ?? null,
                 'name' => $customer['name'] ?? $customer['full_name'] ?? null,
                 'mobile' => $customer['mobile'] ?? null,
             ],

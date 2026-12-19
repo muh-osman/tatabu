@@ -19,8 +19,9 @@ class CollectController extends Controller
             'external_store_id' => ['nullable', 'string', 'max:80'],
             'platform' => ['nullable', 'in:salla,zid'],
             'visitor_id' => ['required', 'uuid'],
+            'customer_id' => ['nullable'],
             'url' => ['required', 'string', 'max:2000'],
-            'type' => ['required', 'in:page_view,event,session_end'],
+            'type' => ['required', 'in:page_view,event,session_end,identity'],
             'event_type' => ['nullable', 'string', 'max:100'],
             'meta' => ['nullable', 'array'],
             'lcp_ms' => ['nullable', 'integer', 'min:0', 'max:600000'],
@@ -54,12 +55,20 @@ class CollectController extends Controller
             $referrer = null;
         }
 
+        $customerId = $validated['customer_id'] ?? null;
+        if (is_int($customerId) || is_float($customerId)) {
+            $customerId = (string) $customerId;
+        } elseif (! is_string($customerId)) {
+            $customerId = null;
+        }
+
         ['visitor' => $visitor, 'session' => $session] = $this->sessionResolver->resolve(
             $store,
             $validated['visitor_id'],
             $validated['url'],
             $now,
-            $referrer
+            $referrer,
+            $customerId
         );
 
         if ($validated['type'] === 'page_view') {

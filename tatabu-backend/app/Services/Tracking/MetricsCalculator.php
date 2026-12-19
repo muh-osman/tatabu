@@ -212,7 +212,7 @@ class MetricsCalculator
             return $this->isVisitPageEngaged($session, ($ordersBySession[(int) $session->id] ?? 0) > 0);
         })->count();
         $bounced = max(0, $visits - $engaged);
-        $visitorIds = $sessions->pluck('visitor_id')->unique()->filter()->map(fn ($id) => (int) $id)->values();
+        $visitorIds = $this->countingIds($sessions);
         $buyers = count($attribution['buyer_ids']);
 
         $row['engaged_count'] = $engaged;
@@ -297,25 +297,23 @@ class MetricsCalculator
      */
     protected function firstSessionsOnBase(int $storeId, string $baseUrl, Collection $periodSessions): array
     {
-        $visitorIds = $periodSessions->pluck('visitor_id')->unique()->filter()->values();
+        $visitorIds = $this->countingIds($periodSessions);
         if ($visitorIds->isEmpty()) {
             return [];
         }
 
         $firstByVisitor = [];
-        $history = TrackingSession::query()
-            ->where('store_id', $storeId)
-            ->whereIn('visitor_id', $visitorIds)
+        $history = $this->sessionsForCounting($storeId, $periodSessions)
             ->orderBy('started_at')
             ->orderBy('id')
-            ->get(['id', 'visitor_id', 'entry_url', 'started_at', 'source_name', 'visit_type', 'tracking_link_id']);
+            ->get(['id', 'visitor_id', 'identity_id', 'entry_url', 'started_at', 'source_name', 'visit_type', 'tracking_link_id']);
 
         foreach ($history as $session) {
             if ($this->urls->canonical($session->entry_url) !== $baseUrl) {
                 continue;
             }
-            $visitorId = (int) $session->visitor_id;
-            if (! isset($firstByVisitor[$visitorId])) {
+            $visitorId = $this->countingId($session);
+            if ($visitorId && ! isset($firstByVisitor[$visitorId])) {
                 $firstByVisitor[$visitorId] = $session;
             }
         }
@@ -331,24 +329,22 @@ class MetricsCalculator
     protected function attributeBaseOrders(string $baseUrl, Collection $periodSessions, array $firstByVisitor, Collection $linkNames): array
     {
         $empty = ['count' => 0, 'sales' => 0.0, 'buyer_ids' => [], 'by_source' => [], 'last_purchase_at' => null];
-        $visitorIds = $periodSessions->pluck('visitor_id')->unique()->filter()->values();
+        $visitorIds = $this->countingIds($periodSessions);
         if ($visitorIds->isEmpty()) {
             return $empty;
         }
 
         $storeId = (int) $periodSessions->first()->store_id;
-        $matched = Order::query()
-            ->where('store_id', $storeId)
-            ->whereIn('visitor_id', $visitorIds)
+        $matched = $this->ordersForCounting($storeId, $periodSessions)
             ->whereNotNull('ordered_at')
             ->whereNotNull('first_entry_url')
-            ->get(['id', 'visitor_id', 'ordered_at', 'total', 'first_entry_url'])
+            ->get(['id', 'visitor_id', 'identity_id', 'platform_customer_id', 'store_id', 'ordered_at', 'total', 'first_entry_url'])
             ->filter(function (Order $order) use ($baseUrl, $firstByVisitor) {
                 if ($this->urls->canonical($order->first_entry_url) !== $baseUrl) {
                     return false;
                 }
 
-                $first = $firstByVisitor[(int) $order->visitor_id] ?? null;
+                $first = $firstByVisitor[$this->orderCountingId($order)] ?? null;
                 if (! $first?->started_at) {
                     return false;
                 }
@@ -362,7 +358,7 @@ class MetricsCalculator
         $bySource = [];
         $buyerIds = [];
         foreach ($matched as $order) {
-            $visitorId = (int) $order->visitor_id;
+            $visitorId = $this->orderCountingId($order);
             $first = $firstByVisitor[$visitorId];
             $key = (string) ($first->source_name ?? '');
             $type = $this->visitTypeKey($first->visit_type);
@@ -494,7 +490,7 @@ class MetricsCalculator
             $sameSession = 0;
 
             foreach ($list as $session) {
-                $visitorId = (int) $session->visitor_id;
+                $visitorId = $this->countingId($session);
                 if ($visitorId && ! isset($visitorTypes[$visitorId])) {
                     $first = $firstByVisitor[$visitorId] ?? null;
                     $visitorTypes[$visitorId] = $this->visitTypeKey($first?->visit_type ?? $session->visit_type);
@@ -590,7 +586,7 @@ class MetricsCalculator
             $key = $variant."\n".$type;
             $buckets[$key] ??= $this->emptyLinkBucket($variant, $type);
             $buckets[$key]['visits']++;
-            $visitorId = (int) $session->visitor_id;
+            $visitorId = $this->countingId($session);
             if ($visitorId) {
                 $buckets[$key]['visitor_ids'][$visitorId] = true;
             }
@@ -861,38 +857,112 @@ class MetricsCalculator
 
     protected function ordersWithin30DaysOfFirstVisit(int $storeId, string $entryUrl, Collection $periodSessions): int
     {
-        $visitorIds = $periodSessions->pluck('visitor_id')->unique()->filter()->values();
+        $visitorIds = $this->countingIds($periodSessions);
 
         if ($visitorIds->isEmpty()) {
             return 0;
         }
 
-        $firstVisits = TrackingSession::query()
-            ->where('store_id', $storeId)
+        $firstVisits = [];
+        $history = $this->sessionsForCounting($storeId, $periodSessions)
             ->where('entry_url', $entryUrl)
-            ->whereIn('visitor_id', $visitorIds)
-            ->selectRaw('visitor_id, MIN(started_at) as first_visit_at')
-            ->groupBy('visitor_id')
-            ->get()
-            ->keyBy('visitor_id');
+            ->orderBy('started_at')
+            ->get(['id', 'visitor_id', 'identity_id', 'started_at']);
+        foreach ($history as $session) {
+            $key = $this->countingId($session);
+            if ($key && ! isset($firstVisits[$key])) {
+                $firstVisits[$key] = $session;
+            }
+        }
 
-        return Order::query()
-            ->where('store_id', $storeId)
+        return $this->ordersForCounting($storeId, $periodSessions)
             ->where('first_entry_url', $entryUrl)
-            ->whereIn('visitor_id', $visitorIds)
             ->whereNotNull('ordered_at')
-            ->get(['id', 'visitor_id', 'ordered_at'])
+            ->get(['id', 'visitor_id', 'identity_id', 'platform_customer_id', 'store_id', 'ordered_at'])
             ->filter(function (Order $order) use ($firstVisits) {
-                $first = $firstVisits->get($order->visitor_id);
-                if (! $first?->first_visit_at) {
+                $first = $firstVisits[$this->orderCountingId($order)] ?? null;
+                if (! $first?->started_at) {
                     return false;
                 }
 
-                $start = Carbon::parse($first->first_visit_at);
+                $start = Carbon::parse($first->started_at);
 
                 return $order->ordered_at->betweenIncluded($start, $start->copy()->addDays(30));
             })
             ->count();
+    }
+
+    protected function countingId(TrackingSession $session): ?int
+    {
+        return $this->accounting->identity($session);
+    }
+
+    protected function orderCountingId(Order $order): ?int
+    {
+        return $this->accounting->orderIdentity($order);
+    }
+
+    /**
+     * @param  Collection<int, TrackingSession>  $sessions
+     * @return Collection<int, int>
+     */
+    protected function countingIds(Collection $sessions): Collection
+    {
+        return $sessions
+            ->map(fn (TrackingSession $session) => $this->countingId($session))
+            ->filter()
+            ->unique()
+            ->values();
+    }
+
+    /**
+     * @param  Collection<int, TrackingSession>  $periodSessions
+     */
+    protected function sessionsForCounting(int $storeId, Collection $periodSessions)
+    {
+        $identityIds = $this->countingIds($periodSessions);
+        $visitorIds = $periodSessions->pluck('visitor_id')->unique()->filter()->values();
+
+        return TrackingSession::query()
+            ->where('store_id', $storeId)
+            ->where(function ($query) use ($identityIds, $visitorIds) {
+                if ($identityIds->isNotEmpty()) {
+                    $query->whereIn('identity_id', $identityIds->all());
+                }
+                if ($visitorIds->isNotEmpty()) {
+                    $query->orWhere(function ($fallback) use ($visitorIds) {
+                        $fallback->whereNull('identity_id')->whereIn('visitor_id', $visitorIds->all());
+                    });
+                }
+                if ($identityIds->isEmpty() && $visitorIds->isEmpty()) {
+                    $query->whereRaw('1 = 0');
+                }
+            });
+    }
+
+    /**
+     * @param  Collection<int, TrackingSession>  $periodSessions
+     */
+    protected function ordersForCounting(int $storeId, Collection $periodSessions)
+    {
+        $identityIds = $this->countingIds($periodSessions);
+        $visitorIds = $periodSessions->pluck('visitor_id')->unique()->filter()->values();
+
+        return Order::query()
+            ->where('store_id', $storeId)
+            ->where(function ($query) use ($identityIds, $visitorIds) {
+                if ($identityIds->isNotEmpty()) {
+                    $query->whereIn('identity_id', $identityIds->all());
+                }
+                if ($visitorIds->isNotEmpty()) {
+                    $query->orWhere(function ($fallback) use ($visitorIds) {
+                        $fallback->whereNull('identity_id')->whereIn('visitor_id', $visitorIds->all());
+                    });
+                }
+                if ($identityIds->isEmpty() && $visitorIds->isEmpty()) {
+                    $query->whereRaw('1 = 0');
+                }
+            });
     }
 
     protected function lcpP75Seconds(Collection $sessions): ?float

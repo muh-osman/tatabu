@@ -37,16 +37,18 @@
 
 ## 2) التعرف على الزائر (Visitor)
 
-**لا يوجد Fingerprint حالياً** — يعتمد على UUID من جهاز المتصفح.
+**لا يوجد Fingerprint.** المتصفح يأخذ UUID، وعند Customer ID مؤكد تُوحَّد الأجهزة عبر Identity ID. المرجع الحالي في [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 | العنصر | الآلية |
 |--------|--------|
 | `visitor_id` | UUID v4 يُنشأ مرة واحدة في `localStorage` + cookie (`_tatabu_vid`) |
-| مدة الحياة | ~365 يوم (cookie) — نفس الجهاز/المتصفح = نفس الزائر |
-| النطاق | لكل **متجر** (`store_id`) — نفس UUID قد يُسجَّل كزائر مختلف في متجر آخر |
+| `customer_id` | معرّف عميل المنصة عند تسجيل الدخول في سلة أو زد |
+| Identity ID | هوية موحدة داخل المتجر تربط Visitor ID وCustomer ID |
+| مدة الحياة | ~365 يوم (cookie) — نفس الجهاز/المتصفح يبقى على نفس Visitor ID |
+| النطاق | لكل **متجر** (`store_id`) — نفس الحساب في متجر آخر هوية أخرى |
 | المصدر | يُرسل من `tracker.js` مع كل طلب إلى `/api/collect` |
 
-**Backend:** `firstOrCreate` على `(visitor_id, store_id)` → جدول `visitors`.
+**Backend:** `firstOrCreate` على `(visitor_id, store_id)` ثم `IdentityResolver`. العدّ يعتمد على `identity_id`.
 
 ---
 
@@ -110,8 +112,8 @@ Visitor ──► TrackingSession(s) ──► PageViews + EventLogs
 
 **بعد الربط يُحفظ في `orders`:**
 
-- `visitor_id`, `tracking_session_id`
-- `first_entry_url` / `last_entry_url` (من كل جلسات الزائر)
+- `visitor_id`, `identity_id`, `tracking_session_id`
+- `first_entry_url` / `last_entry_url` (من جلسات الهوية الموحدة، بما فيها أجهزة الحساب نفسه)
 - `sessions_count`, `customer_name`, `phone`, `total`
 
 **صفحة "رحلة شراء العميل":** تعرض **الطلبات** + timeline الجلسات — فارغة بدون طلبات فعلية.
@@ -154,23 +156,28 @@ salla.onReady → salla.config.get('store.id') → تحميل tracker.js
 
 ```
 stores (1) ──┬── (N) visitors
+             ├── (N) identities
              ├── (N) tracking_sessions
              ├── (N) orders
              └── (N) users  [store_user]
 
+identities (1) ── (N) identity_links
+identities (1) ── (N) visitors
 visitors (1) ── (N) tracking_sessions
 tracking_sessions (1) ── (N) page_views
 tracking_sessions (1) ── (N) event_logs
 
 orders ──► tracking_sessions (nullable)
 orders ──► visitors (nullable)
+orders ──► identities (nullable)
 ```
 
 | الجدول | الدور |
 |--------|------|
 | `stores` | tenant — متجر سلة + tokens |
-| `visitors` | زائر مجهول (UUID) |
-| `tracking_sessions` | جلسة + entry_url |
+| `visitors` | متصفح الزائر (UUID) |
+| `identities` / `identity_links` | الهوية الموحدة وربط Visitor ID وCustomer ID |
+| `tracking_sessions` | جلسة + entry_url + لقطة الهوية |
 | `page_views` | صفحات داخل الجلسة |
 | `event_logs` | تفاعلات |
 | `orders` | طلبات من webhook + ربط attribution |
@@ -183,7 +190,7 @@ orders ──► visitors (nullable)
 
 | الصفحة | API | مصدر البيانات |
 |--------|-----|---------------|
-| رحلة شراء العميل | `/orders`, `/orders/{id}/journey` | `orders` + جلسات الزائر |
+| رحلة شراء العميل | `/orders`, `/orders/{id}/journey` | `orders` + جلسات الهوية الموحدة |
 | الزيارات | `/entry-links` | تجميع على الرابط الأساسي: زوار فريدون، مشترين، تفاعل أوسع |
 | تقرير الرابط | `/campaigns?exact=1` | نفس صف الزيارات، بعرض السلوك أو المصادر |
 | حملات TikTok | `/tiktok/campaigns` | تجميع على `entry_url` الخام وتفاعل 10 ثوانٍ مع تمرير 50٪ |
@@ -214,7 +221,7 @@ WooCommerce ما زال غير موصول. نقل كل استعلامات سلة
 
 ## 10) نقاط مهمة للتطوير القادم
 
-1. **لا Fingerprint** — نفس الشخص على جهازين = زائران؛ incognito = زائر جديد.
+1. **لا Fingerprint** — بلا Customer ID مؤكد يبقى الجهاز زائراً مستقلاً؛ incognito = زائر جديد. بعد ربط الحساب تُحسب أجهزة الحساب نفسه زائراً فريداً واحداً.
 2. **entry_url** = أساس attribution للحملات — UTM في الرابط الأول للجلسة.
 3. **الطلبات** لا تأتي من الزيارات — فقط من webhooks.
 4. **Cron:** `RefreshSallaTokenJob` + `queue:work` على Hostinger.

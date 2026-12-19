@@ -38,9 +38,13 @@ class ProcessOrderWebhookJob implements ShouldQueue
 
         $customer = $this->data['customer'] ?? [];
         $amounts = $this->data['amounts'] ?? [];
+        $platformCustomerId = $customer['id'] ?? $this->data['customer_id'] ?? null;
         $attributes = [
             'customer_name' => $customer['name'] ?? $customer['full_name'] ?? null,
             'phone' => $customer['mobile'] ?? $customer['phone'] ?? null,
+            'platform_customer_id' => is_scalar($platformCustomerId) && (string) $platformCustomerId !== ''
+                ? mb_substr((string) $platformCustomerId, 0, 80)
+                : null,
             'total' => $amounts['total']['amount'] ?? $this->data['total']['amount'] ?? 0,
             'ordered_at' => $this->data['date']['date'] ?? $this->data['created_at'] ?? now(),
             'status' => $this->data['status']['slug'] ?? $this->data['status']['name'] ?? null,

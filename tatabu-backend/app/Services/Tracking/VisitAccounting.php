@@ -9,18 +9,26 @@ use Illuminate\Support\Collection;
  * Temporary definitions for visits, unique visitors, bounce, engagement, and visitor identity.
  * Product performance and campaign engagement both call this class so a later change stays in one place.
  *
- * Identity is the visitors table id on the session. The pixel UUID is only the lookup key.
+ * Counting identity is the unified identity_id on the session. The pixel UUID and
+ * platform customer id stay as original identifiers and are not used as the count key.
  * A visit is engaged when the same session purchased, clicked WhatsApp, added to cart,
  * or stayed at least 10 visible seconds and scrolled halfway.
  * Bounce is a visit that is not engaged.
  */
 class VisitAccounting
 {
+    public function __construct(
+        private IdentityResolver $identities,
+    ) {}
+
     public function identity(TrackingSession $session): ?int
     {
-        $id = $session->visitor_id;
+        return $this->identities->sessionIdentityId($session);
+    }
 
-        return $id === null || $id === '' ? null : (int) $id;
+    public function orderIdentity(\App\Models\Order $sessionOrder): ?int
+    {
+        return $this->identities->orderIdentityId($sessionOrder);
     }
 
     public function visibleDurationSeconds(TrackingSession $session): int

@@ -104,36 +104,29 @@ class TrackingLinkMetrics
             ->where('store_id', $store->id)
             ->whereIn('tracking_link_id', $links->pluck('id'))
             ->whereBetween('started_at', [$fromAt, $toAt])
-            ->get(['id', 'visitor_id', 'tracking_link_id', 'started_at']);
+            ->get(['id', 'visitor_id', 'identity_id', 'tracking_link_id', 'started_at']);
 
         foreach ($sessions as $session) {
-            $empty[(int) $session->tracking_link_id]['visitors'][(int) $session->visitor_id] = true;
+            $identity = $this->accounting->identity($session);
+            if ($identity) {
+                $empty[(int) $session->tracking_link_id]['visitors'][$identity] = true;
+            }
         }
 
-        $visitorIds = $sessions->pluck('visitor_id')->unique()->filter()->values();
-        if ($visitorIds->isEmpty()) {
+        $identityIds = $sessions->map(fn (TrackingSession $session) => $this->accounting->identity($session))->filter()->unique()->values();
+        if ($identityIds->isEmpty()) {
             return $empty;
         }
 
-        $history = TrackingSession::query()
-            ->where('store_id', $store->id)
-            ->whereIn('visitor_id', $visitorIds)
-            ->where('started_at', '<=', $toAt->copy()->addDays(30))
-            ->where('started_at', '>=', $fromAt->copy()->subDays(30))
-            ->orderBy('started_at')
-            ->get(['id', 'visitor_id', 'tracking_link_id', 'started_at'])
-            ->groupBy('visitor_id');
+        $history = $this->historyForIdentities($store, $sessions, $fromAt, $toAt);
 
-        $orders = Order::query()
-            ->where('store_id', $store->id)
-            ->whereIn('visitor_id', $visitorIds)
-            ->whereNotNull('ordered_at')
-            ->get(['id', 'visitor_id', 'ordered_at', 'total']);
+        $orders = $this->ordersForIdentities($store, $sessions);
 
         $counted = [];
         foreach ($orders as $order) {
             $windowStart = $order->ordered_at->copy()->subDays(30);
-            $earliest = ($history->get($order->visitor_id) ?? collect())
+            $orderIdentity = $this->accounting->orderIdentity($order);
+            $earliest = ($history->get($orderIdentity) ?? collect())
                 ->first(fn (TrackingSession $session) => $session->started_at->betweenIncluded($windowStart, $order->ordered_at));
 
             if (! $earliest?->tracking_link_id || ! isset($empty[$earliest->tracking_link_id])) {
@@ -147,7 +140,7 @@ class TrackingLinkMetrics
             }
             $counted[$order->id] = true;
             $linkId = (int) $earliest->tracking_link_id;
-            $empty[$linkId]['buyers'][(int) $order->visitor_id] = true;
+            $empty[$linkId]['buyers'][(int) $orderIdentity] = true;
             $empty[$linkId]['sales'] += (float) $order->total;
         }
 
@@ -229,32 +222,21 @@ class TrackingLinkMetrics
     private function attributedOrders(Store $store, int $linkId, Collection $periodSessions, Carbon $fromAt, Carbon $toAt): array
     {
         $empty = ['orders' => 0, 'buyers' => 0, 'sales' => 0.0];
-        $visitorIds = $periodSessions->pluck('visitor_id')->unique()->filter()->values();
-        if ($visitorIds->isEmpty()) {
+        $identityIds = $periodSessions->map(fn (TrackingSession $session) => $this->accounting->identity($session))->filter()->unique()->values();
+        if ($identityIds->isEmpty()) {
             return $empty;
         }
 
-        $history = TrackingSession::query()
-            ->where('store_id', $store->id)
-            ->whereIn('visitor_id', $visitorIds)
-            ->where('started_at', '<=', $toAt->copy()->addDays(30))
-            ->where('started_at', '>=', $fromAt->copy()->subDays(30))
-            ->orderBy('started_at')
-            ->get(['id', 'visitor_id', 'tracking_link_id', 'started_at'])
-            ->groupBy('visitor_id');
-
-        $orders = Order::query()
-            ->where('store_id', $store->id)
-            ->whereIn('visitor_id', $visitorIds)
-            ->whereNotNull('ordered_at')
-            ->get(['id', 'visitor_id', 'ordered_at', 'total']);
+        $history = $this->historyForIdentities($store, $periodSessions, $fromAt, $toAt);
+        $orders = $this->ordersForIdentities($store, $periodSessions);
 
         $buyers = [];
         $count = 0;
         $sales = 0.0;
         foreach ($orders as $order) {
             $windowStart = $order->ordered_at->copy()->subDays(30);
-            $earliest = ($history->get($order->visitor_id) ?? collect())
+            $orderIdentity = $this->accounting->orderIdentity($order);
+            $earliest = ($history->get($orderIdentity) ?? collect())
                 ->first(fn (TrackingSession $session) => $session->started_at->betweenIncluded($windowStart, $order->ordered_at));
 
             if ((int) $earliest?->tracking_link_id !== $linkId) {
@@ -264,10 +246,63 @@ class TrackingLinkMetrics
                 continue;
             }
             $count++;
-            $buyers[(int) $order->visitor_id] = true;
+            $buyers[(int) $orderIdentity] = true;
             $sales += (float) $order->total;
         }
 
         return ['orders' => $count, 'buyers' => count($buyers), 'sales' => round($sales, 2)];
+    }
+
+    /**
+     * @param  Collection<int, TrackingSession>  $periodSessions
+     * @return Collection<int|string, Collection<int, TrackingSession>>
+     */
+    private function historyForIdentities(Store $store, Collection $periodSessions, Carbon $fromAt, Carbon $toAt): Collection
+    {
+        $identityIds = $periodSessions->map(fn (TrackingSession $session) => $this->accounting->identity($session))->filter()->unique()->values();
+        $visitorIds = $periodSessions->pluck('visitor_id')->unique()->filter()->values();
+
+        return TrackingSession::query()
+            ->where('store_id', $store->id)
+            ->where(function ($query) use ($identityIds, $visitorIds) {
+                if ($identityIds->isNotEmpty()) {
+                    $query->whereIn('identity_id', $identityIds->all());
+                }
+                if ($visitorIds->isNotEmpty()) {
+                    $query->orWhere(function ($fallback) use ($visitorIds) {
+                        $fallback->whereNull('identity_id')->whereIn('visitor_id', $visitorIds->all());
+                    });
+                }
+            })
+            ->where('started_at', '<=', $toAt->copy()->addDays(30))
+            ->where('started_at', '>=', $fromAt->copy()->subDays(30))
+            ->orderBy('started_at')
+            ->get(['id', 'visitor_id', 'identity_id', 'tracking_link_id', 'started_at'])
+            ->groupBy(fn (TrackingSession $session) => $this->accounting->identity($session));
+    }
+
+    /**
+     * @param  Collection<int, TrackingSession>  $periodSessions
+     * @return Collection<int, Order>
+     */
+    private function ordersForIdentities(Store $store, Collection $periodSessions): Collection
+    {
+        $identityIds = $periodSessions->map(fn (TrackingSession $session) => $this->accounting->identity($session))->filter()->unique()->values();
+        $visitorIds = $periodSessions->pluck('visitor_id')->unique()->filter()->values();
+
+        return Order::query()
+            ->where('store_id', $store->id)
+            ->where(function ($query) use ($identityIds, $visitorIds) {
+                if ($identityIds->isNotEmpty()) {
+                    $query->whereIn('identity_id', $identityIds->all());
+                }
+                if ($visitorIds->isNotEmpty()) {
+                    $query->orWhere(function ($fallback) use ($visitorIds) {
+                        $fallback->whereNull('identity_id')->whereIn('visitor_id', $visitorIds->all());
+                    });
+                }
+            })
+            ->whereNotNull('ordered_at')
+            ->get(['id', 'visitor_id', 'identity_id', 'platform_customer_id', 'store_id', 'ordered_at', 'total']);
     }
 }

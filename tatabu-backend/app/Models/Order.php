@@ -15,6 +15,8 @@ class Order extends Model
         'store_id',
         'tracking_session_id',
         'visitor_id',
+        'identity_id',
+        'platform_customer_id',
         'customer_name',
         'phone',
         'total',
@@ -46,6 +48,11 @@ class Order extends Model
     public function visitor(): BelongsTo
     {
         return $this->belongsTo(Visitor::class);
+    }
+
+    public function identity(): BelongsTo
+    {
+        return $this->belongsTo(Identity::class);
     }
 
     public function items(): HasMany

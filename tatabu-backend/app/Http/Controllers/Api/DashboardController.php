@@ -38,7 +38,7 @@ class DashboardController extends Controller
 
         $orders = Order::query()
             ->where('store_id', $store->id)
-            ->with(['visitor.trackingSessions']);
+            ->with(['visitor', 'identity']);
 
         $term = trim((string) ($validated['q'] ?? ''));
         if ($term !== '') {
@@ -86,7 +86,7 @@ class DashboardController extends Controller
         $order = Order::query()
             ->where('store_id', $store->id)
             ->where('id', $orderId)
-            ->with(['store', 'visitor.trackingSessions.pageViews', 'visitor.trackingSessions.eventLogs'])
+            ->with(['store', 'visitor', 'identity'])
             ->firstOrFail();
 
         $sessions = JourneyAttribution::sessionsForOrder($order)
@@ -236,15 +236,7 @@ class DashboardController extends Controller
 
     protected function presentOrder(Order $order, $sessions = null): array
     {
-        $sessions ??= $order->visitor?->trackingSessions
-            ?->filter(function ($session) use ($order) {
-                $orderedAt = $order->ordered_at ?? now();
-
-                return $session->started_at <= $orderedAt
-                    || $session->id === $order->tracking_session_id;
-            })
-            ->sortBy('started_at')
-            ->values();
+        $sessions ??= JourneyAttribution::sessionsForOrder($order);
 
         $summary = JourneyAttribution::summary($order, $sessions);
         $payload = $order->makeHidden(['visitor'])->toArray();

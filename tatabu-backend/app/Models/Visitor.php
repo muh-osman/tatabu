@@ -13,6 +13,8 @@ class Visitor extends Model
     protected $fillable = [
         'visitor_id',
         'store_id',
+        'identity_id',
+        'last_customer_id',
         'first_seen_at',
     ];
 
@@ -27,6 +29,11 @@ class Visitor extends Model
     public function store(): BelongsTo
     {
         return $this->belongsTo(Store::class);
+    }
+
+    public function identity(): BelongsTo
+    {
+        return $this->belongsTo(Identity::class);
     }
 
     public function trackingSessions(): HasMany

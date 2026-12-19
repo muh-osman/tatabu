@@ -39,15 +39,17 @@ webhook طلبات ومنتجات                    ├─ orders + ربط ال
 
 ## الزائر
 
-لا توجد بصمة جهاز.
+لا توجد بصمة جهاز. المعرفات الأصلية تبقى محفوظة، والعدّ يعتمد على هوية موحدة.
 
 | العنصر | الآلية |
 |---|---|
 | `visitor_id` | UUID يُنشأ مرة في `localStorage` ويُنسخ إلى كوكي `_tatabu_vid` لنحو 365 يوماً |
-| النطاق | الزوج `(visitor_id, store_id)`. نفس المتصفح في متجر آخر زائر آخر |
-| الإنشاء | `Visitor::firstOrCreate` داخل `SessionResolver` |
+| `customer_id` | معرّف عميل المنصة عند تسجيل الدخول: زد `window.customer.id` ثم `customerAsync` ثم `GET /api/v1/account`، وسلة `salla.config.get('user.id')` |
+| Identity ID | صف في `identities` داخل المتجر. `identity_links` يربط `visitor` أو `customer` أو نوعاً لاحقاً |
+| النطاق | الهوية داخل `store_id`. نفس الحساب في متجر آخر هوية أخرى |
+| الإنشاء | `Visitor::firstOrCreate` ثم `IdentityResolver` داخل `SessionResolver` |
 
-نافذة خاصة أو جهاز ثانٍ أو مسح التخزين يعني زائراً جديداً.
+بلا دخول تُنشأ هوية للمتصفح. عند دخول مؤكد تُدمج هوية المتصفح مع هوية الحساب، وتُلحق زيارات ذلك المتصفح السابقة غير المربوطة بحساب آخر. جهازان لنفس الحساب هوية واحدة. بعد الخروج تبقى الجلسات الجديدة على آخر حساب مؤكد لهذا المتصفح. دخول حساب مختلف ينقل الجلسات الجديدة إلى الحساب الجديد دون دمج الهويتين.
 
 ## الجلسة
 
@@ -62,7 +64,7 @@ webhook طلبات ومنتجات                    ├─ orders + ربط ال
 
 ## ما يُجمع من المتصفح
 
-`POST /api/collect` محدود بـ 120 طلباً في الدقيقة. الأنواع:
+`POST /api/collect` محدود بـ 120 طلباً في الدقيقة. الحمولة تحمل `visitor_id` وقد تحمل `customer_id` عند تسجيل الدخول. الأنواع:
 
 | النوع | متى |
 |---|---|
@@ -74,6 +76,7 @@ webhook طلبات ومنتجات                    ├─ orders + ربط ال
 | `purchase` | صفحة شكر أو حدث زد `purchase`، مع معرّف الطلب أو رمزه إن وُجد |
 | `product_view` | صفحة منتج سلة أو زد، أو حدث سلة `product::viewed`، أو حدث زد `productView` |
 | `session_end` | إخفاء التبويب أو مغادرته |
+| `identity` | تغيّر حالة الدخول بعد إرسال الصفحة، لربط Customer ID دون إنشاء مشاهدة جديدة |
 
 أحداث `scroll_50` و`whatsapp_click` و`add_to_cart` و`checkout_reached` لا تتكرر داخل الجلسة نفسها في الخادم. `purchase` يمكن أن يُسجَّل أكثر من مرة لأن الربط يختار جلسة التصفح الأغنى.
 
@@ -111,7 +114,7 @@ Visitor → TrackingSession → PageViews + EventLogs
          OrderSessionLinker
 ```
 
-`OrderSessionLinker` يربط الطلب بجلسة بهذا الترتيب فقط:
+يحفظ الطلب `platform_customer_id` إن وصل معرّف عميل المنصة. `OrderSessionLinker` يربط الطلب بجلسة بهذا الترتيب فقط:
 
 1. حدث `purchase` يطابق معرّف الطلب أو رمزه أو مسار صفحة الإتمام.
 2. إن وُجدت عدة أحداث شراء، تُفضَّل الجلسة التي تصفّحت المتجر على جلسة صفحة الشكر وحدها.
@@ -119,9 +122,9 @@ Visitor → TrackingSession → PageViews + EventLogs
 
 إذا فشل الربطان يبقى الطلب محفوظاً وغير منسوب. لا يُستخدم الوصول للدفع كتخمين.
 
-بعد الربط يحسب `JourneyAttribution` جلسات الزائر التي بدأت قبل الطلب، ويحفظ:
+بعد الربط يحسب `JourneyAttribution` جلسات الهوية الموحدة التي بدأت قبل الطلب، بما فيها أجهزة الحساب نفسه، ويحفظ:
 
-- `visitor_id` و`tracking_session_id`
+- `visitor_id` و`identity_id` و`tracking_session_id`
 - `first_entry_url` و`last_entry_url`
 - `sessions_count`
 
@@ -157,6 +160,8 @@ Visitor → TrackingSession → PageViews + EventLogs
 
 ```
 stores 1──N visitors
+stores 1──N identities
+identities 1──N identity_links
 stores 1──N tracking_sessions
 stores 1──N tracking_links
 stores 1──N orders
@@ -164,6 +169,8 @@ stores 1──N products
 stores N──N users عبر store_user
 
 visitors 1──N tracking_sessions
+identities 1──N visitors
+identities 1──N tracking_sessions
 tracking_sessions 1──N page_views
 tracking_sessions 1──N event_logs
 tracking_sessions N──1 tracking_links (اختياري)
@@ -188,6 +195,7 @@ admin_audit_logs
 | `tatabu-backend/public/tracker.js` | ما يُقاس في المتصفح |
 | `app/Http/Controllers/Api/CollectController.php` | استقبال الجمع |
 | `app/Services/Tracking/SessionResolver.php` | زائر وجلسة ومشاهدات وأحداث |
+| `app/Services/Tracking/IdentityResolver.php` | ربط Visitor ID وCustomer ID بالهوية الموحدة |
 | `app/Services/Tracking/TrafficClassifier.php` | مصدر الزيارة ونوعها |
 | `app/Services/Tracking/TrackingLinkMatcher.php` | مطابقة معامل `tt` بروابط التتبع |
 | `app/Services/Tracking/OrderSessionLinker.php` | ربط الطلب |

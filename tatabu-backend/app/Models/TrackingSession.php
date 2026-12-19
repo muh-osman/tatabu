@@ -13,6 +13,8 @@ class TrackingSession extends Model
     protected $fillable = [
         'session_id',
         'visitor_id',
+        'identity_id',
+        'customer_id',
         'store_id',
         'tracking_link_id',
         'entry_url',
@@ -47,6 +49,11 @@ class TrackingSession extends Model
     public function visitor(): BelongsTo
     {
         return $this->belongsTo(Visitor::class);
+    }
+
+    public function identity(): BelongsTo
+    {
+        return $this->belongsTo(Identity::class);
     }
 
     public function store(): BelongsTo
