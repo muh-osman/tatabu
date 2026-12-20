@@ -127,7 +127,7 @@ export function ProductTable({
           <span>{current} / {pages}</span>
           <Button variant="outline" size="sm" disabled={current >= pages} onClick={() => onPage(current + 1)}>{copy.next}</Button>
           <Select className="h-8 w-[4.5rem]" value={pageSize} onChange={(event) => onPageSize(Number(event.target.value))} aria-label={copy.pageSize}>
-            {[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}
+            {[5, 10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}
           </Select>
         </div>
       </div>

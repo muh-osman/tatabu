@@ -95,7 +95,7 @@ class MetricsCalculator
         string $sortBy = 'visits',
         string $sortDir = 'desc',
         int $page = 1,
-        int $perPage = 25,
+        int $perPage = 5,
         int $minVisits = 0,
         ?string $query = null
     ): array {
@@ -111,7 +111,7 @@ class MetricsCalculator
 
         $summary = $this->weightedSummary($rows);
         $total = $rows->count();
-        $perPage = in_array($perPage, [10, 25, 50, 100], true) ? $perPage : 10;
+        $perPage = in_array($perPage, [5, 10, 25, 50, 100], true) ? $perPage : 5;
         $lastPage = max(1, (int) ceil($total / $perPage));
         $page = min(max(1, $page), $lastPage);
         $suggestions = $rows->take(8)->map(fn (array $row) => [

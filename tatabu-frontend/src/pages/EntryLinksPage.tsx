@@ -145,10 +145,13 @@ function readList(name: string, fallback: string[], allowed: string[]): string[]
   }
 }
 
-function readPageSize(): 10 | 25 | 50 | 100 {
+const PAGE_SIZES = [5, 10, 25, 50, 100] as const
+type PageSize = (typeof PAGE_SIZES)[number]
+
+function readPageSize(): PageSize {
   const raw = localStorage.getItem(prefsKey('page_size'))
-  if (raw === '10' || raw === '25' || raw === '50' || raw === '100') return Number(raw) as 10 | 25 | 50 | 100
-  return 10
+  const size = Number(raw)
+  return PAGE_SIZES.includes(size as PageSize) ? size as PageSize : 5
 }
 
 function writePrefs(name: string, value: string[] | number) {
@@ -208,7 +211,7 @@ export function EntryLinksPage() {
   const [sortBy, setSortBy] = useState('unique_visitors')
   const [minVisits, setMinVisits] = useState(0)
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState<10 | 25 | 50 | 100>(readPageSize)
+  const [pageSize, setPageSize] = useState<PageSize>(readPageSize)
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [suggestOpen, setSuggestOpen] = useState(false)
@@ -273,7 +276,8 @@ export function EntryLinksPage() {
   }
 
   function changePageSize(value: string) {
-    const next = value === '25' || value === '50' || value === '100' ? Number(value) as 25 | 50 | 100 : 10
+    const parsed = Number(value)
+    const next = PAGE_SIZES.includes(parsed as PageSize) ? parsed as PageSize : 5
     setPageSize(next)
     setPage(1)
     writePrefs('page_size', next)
@@ -535,10 +539,9 @@ export function EntryLinksPage() {
                     {copy.next}
                   </Button>
                   <Select value={String(pageSize)} onChange={(event) => changePageSize(event.target.value)} className="h-8 w-[4.5rem]" aria-label={copy.pageSize}>
-                    <option value="10">10</option>
-                    <option value="25">25</option>
-                    <option value="50">50</option>
-                    <option value="100">100</option>
+                    {PAGE_SIZES.map((size) => (
+                      <option key={size} value={size}>{size}</option>
+                    ))}
                   </Select>
                 </div>
               </div>

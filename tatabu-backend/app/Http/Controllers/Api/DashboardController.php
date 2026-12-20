@@ -199,7 +199,7 @@ class DashboardController extends Controller
             'sort_by' => ['nullable', 'in:visits,unique_visitors,buyers,last_visit_at,last_purchase_at,orders,conversion_rate,engaged_rate,sales'],
             'sort_dir' => ['nullable', 'in:asc,desc'],
             'page' => ['nullable', 'integer', 'min:1'],
-            'per_page' => ['nullable', 'integer', 'in:10,25,50,100'],
+            'per_page' => ['nullable', 'integer', 'in:5,10,25,50,100'],
             'min_visits' => ['nullable', 'integer', 'min:0'],
             'q' => ['nullable', 'string', 'max:2000'],
         ]);
@@ -211,7 +211,7 @@ class DashboardController extends Controller
             $validated['sort_by'] ?? 'visits',
             $validated['sort_dir'] ?? 'desc',
             $validated['page'] ?? 1,
-            $validated['per_page'] ?? 10,
+            $validated['per_page'] ?? 5,
             $validated['min_visits'] ?? 0,
             $validated['q'] ?? null
         );

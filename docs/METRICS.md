@@ -116,7 +116,7 @@
 
 الحقول المسموح ترتيبها: `visits`، `last_visit_at`، `orders`، `conversion_rate`، `orders_30_days`، `engaged_rate`، `sales`. غير ذلك يُرتَّب حسب الزيارات. الاتجاه الافتراضي تنازلي. في صفحة الزيارات، `conversion_rate` يرتّب حسب المشترين ÷ الزوار الفريدين، و`engaged_rate` حسب التفاعل الأوسع.
 
-صفحة الزيارات ترجع `page` و`per_page` (10 أو 25 أو 50 أو 100، والافتراضي 10) و`current_page` و`last_page`. الملخص يُحسب بعد فلتر الحد الأدنى للزيارات والبحث، لا على الصفحة المعروضة فقط. كل صف يضم `page_title` و`unique_visitors` و`buyers` و`sources`.
+صفحة الزيارات ترجع `page` و`per_page` (5 أو 10 أو 25 أو 50 أو 100، والافتراضي 5) و`current_page` و`last_page`. الملخص يُحسب بعد فلتر الحد الأدنى للزيارات والبحث، لا على الصفحة المعروضة فقط. كل صف يضم `page_title` و`unique_visitors` و`buyers` و`sources`.
 
 ## أداء المنتجات (سلة وزد)
 

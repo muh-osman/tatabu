@@ -46,7 +46,7 @@ export function ProductsPage() {
   const [sortKey, setSortKey] = useState<SortKey>('last_view_at')
   const [direction, setDirection] = useState(-1)
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(10)
+  const [pageSize, setPageSize] = useState(5)
   const [helpCard, setHelpCard] = useState<string | null>(null)
   const range = useMemo(() => getRange(preset, from, to), [preset, from, to])
 
@@ -199,6 +199,7 @@ export function ProductsPage() {
             categoryCount={categories.length}
             selected={selectedCard}
             copy={copy}
+            lang={lang}
             onSelect={selectCard}
             onHelp={setHelpCard}
           />

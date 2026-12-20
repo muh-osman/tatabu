@@ -203,6 +203,21 @@ class EntryLinksGroupingTest extends TestCase
             ->assertOk();
     }
 
+    public function test_entry_links_default_to_five_per_page(): void
+    {
+        $this->actingStore();
+        $from = now()->subDays(7)->toDateString();
+        $to = now()->toDateString();
+
+        $this->getJson("/api/entry-links?from={$from}&to={$to}")
+            ->assertOk()
+            ->assertJsonPath('per_page', 5);
+
+        $this->getJson("/api/entry-links?from={$from}&to={$to}&per_page=5")
+            ->assertOk()
+            ->assertJsonPath('per_page', 5);
+    }
+
     /**
      * @return array{0: Store, 1: User}
      */

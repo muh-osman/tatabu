@@ -16,8 +16,10 @@
   --radius: 0.5rem;
 }
 
-* {
-  border-color: var(--color-border);
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
 }
 
 body {

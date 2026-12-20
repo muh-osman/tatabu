@@ -245,20 +245,22 @@ export function formatMoneyAmount(value?: number | string | null) {
   if (value == null || value === '') return '—'
   const amount = Number(value)
   if (!Number.isFinite(amount)) return '—'
-  const whole = Number.isInteger(amount)
   return new Intl.NumberFormat(LATIN_AR, {
-    minimumFractionDigits: whole ? 0 : 2,
+    minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   }).format(amount)
 }
 
 export function formatCurrency(value?: number | string | null) {
   if (value == null) return '—'
+  const amount = Number(value)
+  if (!Number.isFinite(amount)) return '—'
   return new Intl.NumberFormat(LATIN_AR, {
     style: 'currency',
     currency: 'SAR',
+    minimumFractionDigits: 0,
     maximumFractionDigits: 2,
-  }).format(Number(value))
+  }).format(amount)
 }
 
 export function formatPercent(value?: number | null, digits?: number) {
