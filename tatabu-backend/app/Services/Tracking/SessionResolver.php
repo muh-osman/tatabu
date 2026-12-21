@@ -8,6 +8,9 @@ use App\Models\Store;
 use App\Models\TrackingSession;
 use App\Models\Visitor;
 use Carbon\Carbon;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 class SessionResolver
@@ -20,77 +23,131 @@ class SessionResolver
         private IdentityResolver $identities,
     ) {}
 
-    public function resolve(Store $store, string $visitorUuid, string $currentUrl, ?Carbon $now = null, ?string $referrer = null, ?string $customerId = null): array
-    {
+    public function resolve(
+        Store $store,
+        string $visitorUuid,
+        string $currentUrl,
+        ?Carbon $now = null,
+        ?string $referrer = null,
+        ?string $customerId = null,
+        bool $canCreateSession = true,
+        bool $createOnAccountSwitch = true,
+    ): array {
         $now = $now ?? now();
+        $lock = Cache::lock('tracking-session:'.$store->id.':'.$visitorUuid, 15);
 
-        $visitor = Visitor::query()->firstOrCreate(
-            ['visitor_id' => $visitorUuid, 'store_id' => $store->id],
-            ['first_seen_at' => $now]
-        );
+        return $lock->block(10, function () use ($store, $visitorUuid, $currentUrl, $now, $referrer, $customerId, $canCreateSession, $createOnAccountSwitch) {
+            return $this->resolveWithinLock($store, $visitorUuid, $currentUrl, $now, $referrer, $customerId, $canCreateSession, $createOnAccountSwitch);
+        });
+    }
 
-        $normalizedCustomerId = $this->identities->normalizeCustomerId($customerId);
-        $previousCustomerId = filled($visitor->last_customer_id) ? (string) $visitor->last_customer_id : null;
-        $identity = $this->identities->resolve($store, $visitor, $normalizedCustomerId, $now);
-        $visitor->refresh();
+    /**
+     * @return array{visitor: Visitor, session: TrackingSession|null}
+     */
+    private function resolveWithinLock(
+        Store $store,
+        string $visitorUuid,
+        string $currentUrl,
+        Carbon $now,
+        ?string $referrer,
+        ?string $customerId,
+        bool $canCreateSession,
+        bool $createOnAccountSwitch,
+    ): array {
+        return DB::transaction(function () use ($store, $visitorUuid, $currentUrl, $now, $referrer, $customerId, $canCreateSession, $createOnAccountSwitch) {
+            $visitor = $this->visitorFor($store, $visitorUuid, $now);
+            Visitor::query()->whereKey($visitor->id)->lockForUpdate()->first();
+            $visitor->refresh();
 
-        $sessionCustomerId = $normalizedCustomerId ?? (filled($visitor->last_customer_id) ? (string) $visitor->last_customer_id : null);
-        $switchedAccount = $normalizedCustomerId !== null
-            && $previousCustomerId !== null
-            && $previousCustomerId !== $normalizedCustomerId;
+            $normalizedCustomerId = $this->identities->normalizeCustomerId($customerId);
+            $previousCustomerId = filled($visitor->last_customer_id) ? (string) $visitor->last_customer_id : null;
+            $identity = $this->identities->resolve($store, $visitor, $normalizedCustomerId, $now);
+            $visitor->refresh();
 
-        $session = TrackingSession::query()
-            ->where('store_id', $store->id)
-            ->where('visitor_id', $visitor->id)
-            ->whereNull('ended_at')
-            ->latest('last_activity_at')
-            ->first();
+            $sessionCustomerId = $normalizedCustomerId ?? (filled($visitor->last_customer_id) ? (string) $visitor->last_customer_id : null);
+            $switchedAccount = $normalizedCustomerId !== null
+                && $previousCustomerId !== null
+                && $previousCustomerId !== $normalizedCustomerId;
 
-        if ($session && $session->last_activity_at->diffInMinutes($now) >= self::SESSION_TIMEOUT_MINUTES) {
-            $session->update(['ended_at' => $session->last_activity_at]);
-            $session = null;
-        }
+            $session = TrackingSession::query()
+                ->where('store_id', $store->id)
+                ->where('visitor_id', $visitor->id)
+                ->whereNull('ended_at')
+                ->latest('last_activity_at')
+                ->lockForUpdate()
+                ->first();
 
-        if ($session && $switchedAccount && filled($session->customer_id) && (string) $session->customer_id !== $normalizedCustomerId) {
-            $session->update(['ended_at' => $session->last_activity_at]);
-            $session = null;
-        }
-
-        if (! $session) {
-            $entryUrl = $this->normalizeUrl($currentUrl);
-            $trackingLinkId = $this->trackingLinks->idFor($store, $currentUrl);
-            $classification = $this->trafficClassifier->attributesFor($entryUrl, $referrer, $store->domain);
-            if ($trackingLinkId) {
-                $classification['original_source_method'] = $classification['source_method'];
-                $classification['original_source_name'] = $classification['source_name'];
-                $classification['source_method'] = TrafficClassifier::TRACKING_LINK_METHOD;
-                $classification['source_name'] = TrafficClassifier::TRACKING_LINK_SOURCE;
+            if ($session && $session->last_activity_at->diffInMinutes($now) >= self::SESSION_TIMEOUT_MINUTES) {
+                $session->update(['ended_at' => $session->last_activity_at]);
+                $session = null;
             }
-            $session = TrackingSession::query()->create([
-                'session_id' => (string) Str::uuid(),
-                'visitor_id' => $visitor->id,
-                'identity_id' => $identity->id,
-                'customer_id' => $sessionCustomerId,
-                'store_id' => $store->id,
-                'tracking_link_id' => $trackingLinkId,
-                'entry_url' => $entryUrl,
-                'started_at' => $now,
-                'last_activity_at' => $now,
-                ...$classification,
-            ]);
-        } else {
-            $session->update([
-                'last_activity_at' => $now,
-                'identity_id' => $identity->id,
-                'customer_id' => $sessionCustomerId ?? $session->customer_id,
-            ]);
-        }
 
-        return ['visitor' => $visitor, 'session' => $session];
+            if ($session && $switchedAccount && filled($session->customer_id) && (string) $session->customer_id !== $normalizedCustomerId) {
+                $session->update(['ended_at' => $session->last_activity_at]);
+                $session = null;
+            }
+
+            if (! $session && ($canCreateSession || ($switchedAccount && $createOnAccountSwitch))) {
+                $session = TrackingSession::query()->create([
+                    'session_id' => (string) Str::uuid(),
+                    'visitor_id' => $visitor->id,
+                    'identity_id' => $identity->id,
+                    'customer_id' => $sessionCustomerId,
+                    'store_id' => $store->id,
+                    'started_at' => $now,
+                    'last_activity_at' => $now,
+                    ...$this->entryAttributes($store, $currentUrl, $referrer),
+                ]);
+            } elseif ($session) {
+                $session->update([
+                    'last_activity_at' => $now,
+                    'identity_id' => $identity->id,
+                    'customer_id' => $sessionCustomerId ?? $session->customer_id,
+                ]);
+            }
+
+            return ['visitor' => $visitor, 'session' => $session];
+        });
+    }
+
+    private function visitorFor(Store $store, string $visitorUuid, Carbon $now): Visitor
+    {
+        try {
+            return Visitor::query()->firstOrCreate(
+                ['visitor_id' => $visitorUuid, 'store_id' => $store->id],
+                ['first_seen_at' => $now]
+            );
+        } catch (QueryException) {
+            return Visitor::query()
+                ->where('visitor_id', $visitorUuid)
+                ->where('store_id', $store->id)
+                ->firstOrFail();
+        }
     }
 
     public function recordPageView(TrackingSession $session, string $url, Carbon $viewedAt, ?int $lcpMs = null, ?string $title = null): PageView
     {
+        $title = is_string($title) ? trim($title) : '';
+        $normalized = $this->normalizeUrl($url);
+
+        if ($lcpMs !== null) {
+            $open = PageView::query()
+                ->where('tracking_session_id', $session->id)
+                ->where('url', $normalized)
+                ->whereNull('lcp_ms')
+                ->latest('viewed_at')
+                ->first();
+
+            if ($open && $open->viewed_at->diffInSeconds($viewedAt) <= 15) {
+                $open->update([
+                    'lcp_ms' => $lcpMs,
+                    'title' => $open->title ?: ($title === '' ? null : mb_substr($title, 0, 255)),
+                ]);
+
+                return $open->refresh();
+            }
+        }
+
         $previous = PageView::query()
             ->where('tracking_session_id', $session->id)
             ->whereNull('duration_seconds')
@@ -102,15 +159,49 @@ class SessionResolver
             $previous->update(['duration_seconds' => $duration]);
         }
 
-        $title = is_string($title) ? trim($title) : '';
-
         return PageView::query()->create([
             'tracking_session_id' => $session->id,
-            'url' => $this->normalizeUrl($url),
+            'url' => $normalized,
             'title' => $title === '' ? null : mb_substr($title, 0, 255),
             'viewed_at' => $viewedAt,
             'lcp_ms' => $lcpMs,
         ]);
+    }
+
+    public function adoptFirstPageView(TrackingSession $session, Store $store, string $url, ?string $referrer = null): void
+    {
+        if (PageView::query()->where('tracking_session_id', $session->id)->count() !== 1) {
+            return;
+        }
+
+        $entry = $this->entryAttributes($store, $url, $referrer);
+        if ($session->entry_url === $entry['entry_url']) {
+            return;
+        }
+
+        $session->update($entry);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function entryAttributes(Store $store, string $url, ?string $referrer): array
+    {
+        $entryUrl = $this->normalizeUrl($url);
+        $trackingLinkId = $this->trackingLinks->idFor($store, $url);
+        $classification = $this->trafficClassifier->attributesFor($entryUrl, $referrer, $store->domain);
+        if ($trackingLinkId) {
+            $classification['original_source_method'] = $classification['source_method'];
+            $classification['original_source_name'] = $classification['source_name'];
+            $classification['source_method'] = TrafficClassifier::TRACKING_LINK_METHOD;
+            $classification['source_name'] = TrafficClassifier::TRACKING_LINK_SOURCE;
+        }
+
+        return [
+            'tracking_link_id' => $trackingLinkId,
+            'entry_url' => $entryUrl,
+            ...$classification,
+        ];
     }
 
     public function recordEvent(TrackingSession $session, string $type, ?array $meta, Carbon $occurredAt): EventLog

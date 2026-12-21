@@ -27,6 +27,10 @@ export type Order = {
   total: string
   first_entry_url?: string
   last_entry_url?: string
+  first_source_name?: string | null
+  last_source_name?: string | null
+  first_visit_type?: 'ad' | 'organic' | 'unspecified' | null
+  last_visit_type?: 'ad' | 'organic' | 'unspecified' | null
   sessions_count: number
   ordered_at?: string
   status?: string
@@ -53,6 +57,8 @@ export type JourneySession = {
   session_id: string
   session_number?: number
   entry_url: string
+  source_name?: string | null
+  visit_type?: 'ad' | 'organic' | 'unspecified' | null
   page_title?: string | null
   product_image_url?: string | null
   is_product?: boolean

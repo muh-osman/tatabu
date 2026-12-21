@@ -62,16 +62,22 @@ class CollectController extends Controller
             $customerId = null;
         }
 
+        $type = $validated['type'];
+        $canCreateSession = in_array($type, ['page_view', 'event'], true);
+        $createOnAccountSwitch = $type !== 'session_end';
+
         ['visitor' => $visitor, 'session' => $session] = $this->sessionResolver->resolve(
             $store,
             $validated['visitor_id'],
             $validated['url'],
             $now,
             $referrer,
-            $customerId
+            $customerId,
+            $canCreateSession,
+            $createOnAccountSwitch
         );
 
-        if ($validated['type'] === 'page_view') {
+        if ($type === 'page_view' && $session) {
             $this->sessionResolver->recordPageView(
                 $session,
                 $validated['url'],
@@ -79,9 +85,10 @@ class CollectController extends Controller
                 isset($validated['lcp_ms']) ? (int) $validated['lcp_ms'] : null,
                 $validated['title'] ?? null
             );
+            $this->sessionResolver->adoptFirstPageView($session->fresh(), $store, $validated['url'], $referrer);
         }
 
-        if ($validated['type'] === 'event' && ! empty($validated['event_type'])) {
+        if ($type === 'event' && $session && ! empty($validated['event_type'])) {
             $meta = is_array($validated['meta'] ?? null) ? $validated['meta'] : [];
             if (! isset($meta['url']) || $meta['url'] === '') {
                 $meta['url'] = $validated['url'];
@@ -94,13 +101,13 @@ class CollectController extends Controller
             );
         }
 
-        if ($validated['type'] === 'session_end') {
+        if ($type === 'session_end' && $session) {
             $this->sessionResolver->recordActivityPause($session, $now);
         }
 
         return response()->json([
             'ok' => true,
-            'session_id' => $session->session_id,
+            'session_id' => $session?->session_id,
             'visitor_id' => $visitor->visitor_id,
         ]);
     }

@@ -62,6 +62,10 @@ class JourneyAttribution
      * @return array{
      *     first_entry_url: ?string,
      *     last_entry_url: ?string,
+     *     first_source_name: ?string,
+     *     last_source_name: ?string,
+     *     first_visit_type: ?string,
+     *     last_visit_type: ?string,
      *     sessions_count: int,
      *     first_visit_at: ?string,
      *     last_visit_at: ?string,
@@ -79,6 +83,10 @@ class JourneyAttribution
         return [
             'first_entry_url' => $first?->entry_url ?? $order->first_entry_url,
             'last_entry_url' => $last?->entry_url ?? $order->last_entry_url,
+            'first_source_name' => $first?->source_name,
+            'last_source_name' => $last?->source_name,
+            'first_visit_type' => $first?->visit_type,
+            'last_visit_type' => $last?->visit_type,
             'sessions_count' => $sessions->isNotEmpty() ? $sessions->count() : (int) $order->sessions_count,
             'first_visit_at' => $firstAt?->toIso8601String(),
             'last_visit_at' => $last?->started_at?->toIso8601String(),

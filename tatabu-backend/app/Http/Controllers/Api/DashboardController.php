@@ -110,6 +110,8 @@ class DashboardController extends Controller
                     'session_id' => $session->session_id,
                     'session_number' => $index + 1,
                     'entry_url' => $session->entry_url,
+                    'source_name' => $session->source_name,
+                    'visit_type' => $session->visit_type ?: 'unspecified',
                     'page_title' => $page['page_title'],
                     'product_image_url' => $page['product_image_url'],
                     'is_product' => $page['is_product'],

@@ -62,7 +62,7 @@ class JourneyVisitPageTest extends TestCase
 
         $productVisit = $this->makeVisit($store, 'https://shop.test/products/car?utm_source=snapchat&ScCid=abc', [
             ['url' => 'https://shop.test/products/car?utm_source=snapchat&ScCid=abc', 'title' => 'سيارة أطفال | متجر التجربة'],
-        ], null, 8);
+        ], null, 8, 'Snapchat', 'ad');
         $this->makeVisit($store, 'https://shop.test/car/p184823?utm_source=snapchat', [
             ['url' => 'https://shop.test/car/p184823?utm_source=snapchat', 'title' => null],
         ], $productVisit['visitor'], 6);
@@ -88,6 +88,8 @@ class JourneyVisitPageTest extends TestCase
             ->json('sessions');
 
         $this->assertCount(4, $sessions);
+        $this->assertSame('Snapchat', $sessions[0]['source_name']);
+        $this->assertSame('ad', $sessions[0]['visit_type']);
         $this->assertSame('سيارة أطفال', $sessions[0]['page_title']);
         $this->assertSame('https://cdn.test/car.jpg', $sessions[0]['product_image_url']);
         $this->assertSame('سيارة من المعرف', $sessions[1]['page_title']);
@@ -116,10 +118,10 @@ class JourneyVisitPageTest extends TestCase
 
         $productVisit = $this->makeVisit($store, 'https://shop.test/products/plain', [
             ['url' => 'https://shop.test/products/plain', 'title' => 'منتج بلا صورة'],
-        ]);
+        ], null, 8, 'Google', 'organic');
         $this->makeVisit($store, 'https://shop.test/?utm_source=google', [
             ['url' => 'https://shop.test/?utm_source=google', 'title' => 'متجر التجربة'],
-        ], $productVisit['visitor'], 1);
+        ], $productVisit['visitor'], 1, 'Google', 'organic');
 
         $order = Order::query()->create([
             'store_id' => $store->id,
@@ -133,6 +135,8 @@ class JourneyVisitPageTest extends TestCase
 
         $response = $this->getJson('/api/orders/'.$order->id.'/journey')->assertOk();
         $response->assertJsonPath('store_logo_url', 'https://cdn.test/logo.png');
+        $response->assertJsonPath('order.first_source_name', 'Google');
+        $response->assertJsonPath('order.last_source_name', 'Google');
         $sessions = $response->json('sessions');
         $this->assertTrue($sessions[0]['is_product']);
         $this->assertNull($sessions[0]['product_image_url']);
@@ -156,7 +160,7 @@ class JourneyVisitPageTest extends TestCase
      * @param  list<array{url: string, title: ?string}>  $pages
      * @return array{visitor: Visitor, session: TrackingSession}
      */
-    protected function makeVisit(Store $store, string $entryUrl, array $pages, ?Visitor $visitor = null, int $daysAgo = 8): array
+    protected function makeVisit(Store $store, string $entryUrl, array $pages, ?Visitor $visitor = null, int $daysAgo = 8, ?string $sourceName = null, ?string $visitType = null): array
     {
         $visitor ??= Visitor::factory()->create([
             'store_id' => $store->id,
@@ -168,6 +172,8 @@ class JourneyVisitPageTest extends TestCase
             'store_id' => $store->id,
             'visitor_id' => $visitor->id,
             'entry_url' => $entryUrl,
+            'source_name' => $sourceName,
+            'visit_type' => $visitType,
             'started_at' => $started,
             'last_activity_at' => $started->copy()->addMinutes(2),
         ]);

@@ -9,8 +9,8 @@ import { Button } from '@/components/ui/button'
 import { getJourneyCopy, type JourneyCopy } from '@/lib/i18n/dashboardCopy'
 import { usePublicLang, type PublicLang } from '@/lib/publicLang'
 import { Card, CardContent } from '@/components/ui/card'
-import { PlatformLogo } from '@/components/journey/PlatformLogo'
-import { resolveTrafficPlatform, resolveVisitKind, TRAFFIC_PLATFORM_LABELS, type VisitKind } from '@/lib/trafficSource'
+import { SourceLogo } from '@/components/admin/SourceLogo'
+import { type VisitKind } from '@/lib/trafficSource'
 import {
   cn,
   formatGapLength,
@@ -330,8 +330,8 @@ function OrderCard({ order, t, lang }: { order: Order; t: JourneyCopy; lang: Pub
       </div>
 
       <div className="mt-4 space-y-2.5">
-        <SourceRow label={t.firstVisitSource} url={order.first_entry_url} unknownLabel={t.unknownSource} />
-        <SourceRow label={t.lastVisitSource} url={order.last_entry_url} unknownLabel={t.unknownSource} />
+        <SourceRow label={t.firstVisitSource} name={order.first_source_name} unknownLabel={t.unknownSource} />
+        <SourceRow label={t.lastVisitSource} name={order.last_source_name} unknownLabel={t.unknownSource} />
       </div>
 
       <div className="mt-4 grid grid-cols-2 gap-2">
@@ -349,12 +349,12 @@ function OrderCard({ order, t, lang }: { order: Order; t: JourneyCopy; lang: Pub
   )
 }
 
-function SourceRow({ label, url, unknownLabel }: { label: string; url?: string | null; unknownLabel: string }) {
-  const platform = resolveTrafficPlatform(url)
+function SourceRow({ label, name, unknownLabel }: { label: string; name?: string | null; unknownLabel: string }) {
+  const source = name?.trim() || ''
   return (
     <div className="flex items-center justify-between gap-3">
       <p className="text-xs text-[var(--color-muted-foreground)]">{label}</p>
-      {platform === 'unknown' ? (
+      {source === '' ? (
         <span className="inline-flex items-center gap-1.5 text-sm font-semibold">
           <span className="flex size-5 items-center justify-center rounded-full bg-slate-200 text-slate-500">
             <CircleHelp className="size-3.5" />
@@ -363,12 +363,16 @@ function SourceRow({ label, url, unknownLabel }: { label: string; url?: string |
         </span>
       ) : (
         <span className="inline-flex items-center gap-1.5 text-sm font-semibold">
-          <PlatformLogo platform={platform} />
-          {TRAFFIC_PLATFORM_LABELS[platform]}
+          <SourceLogo name={source} />
+          {source}
         </span>
       )}
     </div>
   )
+}
+
+function visitKind(value?: string | null): VisitKind {
+  return value === 'ad' || value === 'organic' ? value : 'unspecified'
 }
 
 function StatBox({
@@ -749,8 +753,8 @@ function VisitCard({
   const product = Boolean(session.is_product) || isProductEntry(session.entry_url)
   const image = home ? httpUrl(storeLogo) : httpUrl(session.product_image_url)
   const showThumb = home || product || Boolean(image)
-  const platform = resolveTrafficPlatform(session.entry_url)
-  const kind = resolveVisitKind(session.entry_url)
+  const source = session.source_name?.trim() || ''
+  const kind = visitKind(session.visit_type)
 
   return (
     <article
@@ -777,15 +781,15 @@ function VisitCard({
                 </span>
                 <span className="inline-flex items-center gap-1.5 text-sm">
                   <span className="text-xs text-[var(--color-muted-foreground)]">{t.source}:</span>
-                  {platform === 'unknown' ? (
+                  {source === '' ? (
                     <>
                       <span className="flex size-5 items-center justify-center rounded-full bg-slate-200 text-xs font-bold text-slate-500">?</span>
                       <span className="font-semibold">{t.unknownSource}</span>
                     </>
                   ) : (
                     <>
-                      <PlatformLogo platform={platform} />
-                      <span className="font-semibold">{TRAFFIC_PLATFORM_LABELS[platform]}</span>
+                      <SourceLogo name={source} />
+                      <span className="font-semibold">{source}</span>
                     </>
                   )}
                 </span>

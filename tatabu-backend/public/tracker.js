@@ -248,26 +248,14 @@
   var lastSentCustomerId = undefined;
   var lcpObserver = null;
   var pendingLcpMs = null;
-  var pageViewTimer = null;
-  var pageViewPoll = null;
+  var pageViewSentWithoutLcp = false;
   var flushPageView = null;
-
-  function clearPageViewSchedule() {
-    if (pageViewTimer) {
-      clearTimeout(pageViewTimer);
-      pageViewTimer = null;
-    }
-    if (pageViewPoll) {
-      clearInterval(pageViewPoll);
-      pageViewPoll = null;
-    }
-  }
 
   function resetPageEvents() {
     sentEvents = {};
     pendingLcpMs = null;
+    pageViewSentWithoutLcp = false;
     flushPageView = null;
-    clearPageViewSchedule();
     if (lcpObserver) {
       try {
         lcpObserver.disconnect();
@@ -293,28 +281,21 @@
   }
 
   function schedulePageView() {
-    clearPageViewSchedule();
     var targetUrl = location.href;
-    var sent = false;
+    var lcpSent = pendingLcpMs != null;
 
-    function sendOnce() {
-      if (sent || location.href !== targetUrl) return;
-      sent = true;
+    function sendLcpUpdate() {
+      if (location.href !== targetUrl || pendingLcpMs == null || lcpSent) return;
+      lcpSent = true;
+      pageViewSentWithoutLcp = false;
       flushPageView = null;
-      clearPageViewSchedule();
       trackPageView();
     }
 
-    flushPageView = sendOnce;
-    pageViewPoll = setInterval(function () {
-      if (pendingLcpMs != null) sendOnce();
-    }, 100);
-    pageViewTimer = setTimeout(sendOnce, 8000);
-    if (customerLookup && typeof customerLookup.then === 'function') {
-      customerLookup.then(function () {
-        if (pendingLcpMs != null) sendOnce();
-      });
-    }
+    trackPageView();
+    pageViewSentWithoutLcp = pendingLcpMs == null;
+    flushPageView = pageViewSentWithoutLcp ? sendLcpUpdate : null;
+    if (pendingLcpMs != null) lcpSent = true;
   }
 
   function trackEvent(type, meta) {
