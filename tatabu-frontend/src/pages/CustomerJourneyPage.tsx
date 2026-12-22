@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { endOfMonth, format, startOfMonth, subDays, subMonths } from 'date-fns'
-import { ArrowLeft, CalendarDays, Check, CircleHelp, Clock3, Copy, ExternalLink, FileText, Layers, Link2, Phone, SaudiRiyal, Search, ShoppingBag, ShoppingCart, User, X } from 'lucide-react'
+import { ArrowLeft, CalendarDays, Check, CircleHelp, Clock3, Copy, ExternalLink, Layers, Link2, Phone, SaudiRiyal, Search, ShoppingBag, ShoppingCart, User, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
-import { analyticsPrefix, api, getSelectedStoreId, type JourneySession, type Order } from '@/lib/api'
+import { analyticsPrefix, api, getSelectedStoreId, type JourneyPurchase, type JourneySession, type Order } from '@/lib/api'
 import { Input, Label, Select } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { getJourneyCopy, type JourneyCopy } from '@/lib/i18n/dashboardCopy'
@@ -22,12 +22,6 @@ import {
   formatVisitClock,
   formatVisitSpan,
 } from '@/lib/utils'
-
-function orderLabel(order: Order) {
-  const ref = order.display_order_id || order.external_order_id || order.salla_order_id
-  if (ref == null || ref === '') return '—'
-  return String(ref)
-}
 
 const PAGE_SIZE = 10
 
@@ -267,6 +261,7 @@ export function CustomerJourneyDetailPage() {
       isError={journeyQuery.isError}
       error={journeyQuery.error}
       order={journeyQuery.data?.order}
+      purchases={journeyQuery.data?.orders ?? []}
       sessions={journeyQuery.data?.sessions ?? []}
       storeLogo={journeyQuery.data?.store_logo_url}
       onBack={() => navigate(listPath)}
@@ -275,38 +270,10 @@ export function CustomerJourneyDetailPage() {
 }
 
 function OrderCard({ order, t, lang }: { order: Order; t: JourneyCopy; lang: PublicLang }) {
-  const label = orderLabel(order)
-  const [copied, setCopied] = useState(false)
-
-  async function copyOrderNumber() {
-    if (!label || label === '—') return
-    try {
-      await navigator.clipboard.writeText(label)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1500)
-    } catch {
-      // ignore clipboard errors
-    }
-  }
-
   return (
     <article className="flex min-w-0 flex-col rounded-2xl border bg-white p-4 shadow-sm sm:p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 space-y-2">
-          <div className="flex items-center gap-1.5">
-            <p className="text-sm font-semibold text-[var(--color-muted-foreground)]">#{label}</p>
-            {label !== '—' ? (
-              <button
-                type="button"
-                className="cursor-pointer text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
-                onClick={copyOrderNumber}
-                aria-label={t.copyOrderNumber}
-                title={t.copyOrderNumber}
-              >
-                {copied ? <Check className="size-3.5 text-green-600" /> : <Copy className="size-3.5" />}
-              </button>
-            ) : null}
-          </div>
           <p className="text-base font-bold break-words sm:text-lg">{order.customer_name || t.unknownCustomer}</p>
           {order.phone ? (
             <span dir="ltr" className="inline-flex max-w-full items-center gap-1 text-sm font-semibold text-green-600">
@@ -324,17 +291,32 @@ function OrderCard({ order, t, lang }: { order: Order; t: JourneyCopy; lang: Pub
           </span>
           <p className="inline-flex items-center gap-1 text-xs text-[var(--color-muted-foreground)]">
             <CalendarDays className="size-3.5 shrink-0" />
-            {formatDateYmd(order.ordered_at)}
+            {t.lastPurchase} {formatDateYmd(order.ordered_at)}
           </p>
         </div>
       </div>
 
       <div className="mt-4 space-y-2.5">
-        <SourceRow label={t.firstVisitSource} name={order.first_source_name} unknownLabel={t.unknownSource} />
-        <SourceRow label={t.lastVisitSource} name={order.last_source_name} unknownLabel={t.unknownSource} />
+        <SourceRow
+          label={t.firstVisitSource}
+          name={order.first_source_name}
+          visitType={order.first_visit_type}
+          trackingLinkName={order.first_tracking_link_name}
+          unknownLabel={t.unknownSource}
+          t={t}
+        />
+        <SourceRow
+          label={t.lastVisitSource}
+          name={order.last_source_name}
+          visitType={order.last_visit_type}
+          trackingLinkName={order.last_tracking_link_name}
+          unknownLabel={t.unknownSource}
+          t={t}
+        />
       </div>
 
-      <div className="mt-4 grid grid-cols-2 gap-2">
+      <div className="mt-4 grid grid-cols-3 gap-2">
+        <StatBox icon={ShoppingBag} label={t.ordersCount} value={formatNumber(order.orders_count ?? 1)} />
         <StatBox icon={Layers} label={t.sessionsCount} value={formatNumber(order.sessions_count)} />
         <StatBox icon={Clock3} label={t.journeyDate} value={formatJourneyLength(order.journey_duration_seconds, lang)} />
       </div>
@@ -349,24 +331,50 @@ function OrderCard({ order, t, lang }: { order: Order; t: JourneyCopy; lang: Pub
   )
 }
 
-function SourceRow({ label, name, unknownLabel }: { label: string; name?: string | null; unknownLabel: string }) {
+function isTrackingLinkSource(name?: string | null, method?: string | null) {
+  return method === 'tracking_link' || name?.trim() === 'رابط تتبع' || name?.trim() === 'Tracking link'
+}
+
+function SourceRow({
+  label,
+  name,
+  visitType,
+  trackingLinkName,
+  unknownLabel,
+  t,
+}: {
+  label: string
+  name?: string | null
+  visitType?: string | null
+  trackingLinkName?: string | null
+  unknownLabel: string
+  t: JourneyCopy
+}) {
   const source = name?.trim() || ''
+  const showAd = visitType === 'ad'
+  const linkName = isTrackingLinkSource(source) ? trackingLinkName?.trim() || '' : ''
   return (
-    <div className="flex items-center justify-between gap-3">
-      <p className="text-xs text-[var(--color-muted-foreground)]">{label}</p>
-      {source === '' ? (
-        <span className="inline-flex items-center gap-1.5 text-sm font-semibold">
-          <span className="flex size-5 items-center justify-center rounded-full bg-slate-200 text-slate-500">
-            <CircleHelp className="size-3.5" />
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs text-[var(--color-muted-foreground)]">{label}</p>
+        {source === '' ? (
+          <span className="inline-flex items-center gap-1.5 text-sm font-semibold">
+            <span className="flex size-5 items-center justify-center rounded-full bg-slate-200 text-slate-500">
+              <CircleHelp className="size-3.5" />
+            </span>
+            {unknownLabel}
           </span>
-          {unknownLabel}
-        </span>
-      ) : (
-        <span className="inline-flex items-center gap-1.5 text-sm font-semibold">
-          <SourceLogo name={source} />
-          {source}
-        </span>
-      )}
+        ) : (
+          <span className="inline-flex items-center gap-1.5 text-sm font-semibold">
+            {showAd ? <VisitTypeBadge kind="ad" t={t} /> : null}
+            <SourceLogo name={source} />
+            {source}
+          </span>
+        )}
+      </div>
+      {linkName ? (
+        <p className="text-end text-xs font-medium text-[var(--color-primary)]">{linkName}</p>
+      ) : null}
     </div>
   )
 }
@@ -402,6 +410,7 @@ function JourneyDetail({
   isError,
   error,
   order,
+  purchases,
   sessions,
   storeLogo,
   onBack,
@@ -412,6 +421,7 @@ function JourneyDetail({
   isError: boolean
   error: unknown
   order?: Order
+  purchases: JourneyPurchase[]
   sessions: JourneySession[]
   storeLogo?: string | null
   onBack: () => void
@@ -451,7 +461,7 @@ function JourneyDetail({
           <CardContent className="pt-6 text-sm text-[var(--color-muted-foreground)]">{t.noSessions}</CardContent>
         </Card>
       ) : (
-        <VisitsTimeline t={t} lang={lang} sessions={sessions} storeLogo={storeLogo} onOpenLink={setLinkSession} />
+        <VisitsTimeline t={t} lang={lang} sessions={sessions} purchases={purchases} storeLogo={storeLogo} onOpenLink={setLinkSession} />
       )}
 
       {linkSession ? (
@@ -548,7 +558,6 @@ function httpUrl(url?: string | null) {
 }
 
 function JourneySummary({ t, lang, order }: { t: JourneyCopy; lang: PublicLang; order?: Order }) {
-  const label = order ? orderLabel(order) : '—'
   const amount = formatOrderAmount(order?.total)
   const metrics: Array<{
     icon: typeof User
@@ -558,7 +567,7 @@ function JourneySummary({ t, lang, order }: { t: JourneyCopy; lang: PublicLang; 
     ltr?: boolean
   }> = [
     { icon: User, label: t.customerName, value: order?.customer_name || '—' },
-    { icon: FileText, label: t.orderNumber, value: label === '—' ? '—' : `#${label.replace(/^#/, '')}`, ltr: true },
+    { icon: ShoppingBag, label: t.ordersCount, value: formatNumber(order?.orders_count ?? 1) },
     { icon: ShoppingBag, label: t.orderValue, value: amount, suffix: amount === '—' ? undefined : lang === 'en' ? 'SAR' : 'ريال', ltr: true },
     { icon: Layers, label: t.sessionsCount, value: formatNumber(order?.sessions_count) },
     { icon: Clock3, label: t.journeyDate, value: formatJourneyLength(order?.journey_duration_seconds, lang) },
@@ -601,26 +610,46 @@ function JourneySummary({ t, lang, order }: { t: JourneyCopy; lang: PublicLang; 
   )
 }
 
+type TimelineItem =
+  | { kind: 'visit'; at: string; session: JourneySession }
+  | { kind: 'purchase'; at: string; purchase: JourneyPurchase }
+
+function timelineItems(sessions: JourneySession[], purchases: JourneyPurchase[]): TimelineItem[] {
+  const items: TimelineItem[] = [
+    ...sessions.map((session) => ({ kind: 'visit' as const, at: session.started_at, session })),
+    ...purchases
+      .filter((purchase) => purchase.ordered_at)
+      .map((purchase) => ({ kind: 'purchase' as const, at: purchase.ordered_at as string, purchase })),
+  ]
+  return items.sort((left, right) => new Date(left.at).getTime() - new Date(right.at).getTime())
+}
+
 function VisitsTimeline({
   t,
   lang,
   sessions,
+  purchases,
   storeLogo,
   onOpenLink,
 }: {
   t: JourneyCopy
   lang: PublicLang
   sessions: JourneySession[]
+  purchases: JourneyPurchase[]
   storeLogo?: string | null
   onOpenLink: (session: JourneySession) => void
 }) {
+  const items = timelineItems(sessions, purchases)
   return (
     <div>
-      {sessions.map((session, index) => {
-        const number = session.session_number ?? index + 1
-        const gap = index > 0 ? gapSeconds(sessions[index - 1], session) : null
+      {items.map((item, index) => {
+        const previousVisit = [...items.slice(0, index)].reverse().find((entry) => entry.kind === 'visit')
+        const gap = item.kind === 'visit' && previousVisit?.kind === 'visit'
+          ? gapSeconds(previousVisit.session, item.session)
+          : null
+        const number = item.kind === 'visit' ? (item.session.session_number ?? sessions.indexOf(item.session) + 1) : 0
         return (
-          <div key={session.id}>
+          <div key={item.kind === 'visit' ? `visit-${item.session.id}` : `purchase-${item.purchase.id}`}>
             {index > 0 ? (
               <div className="flex gap-3">
                 <div className="flex w-9 shrink-0 justify-center">
@@ -642,19 +671,44 @@ function VisitsTimeline({
                 <div
                   className={cn(
                     'relative z-10 flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white',
-                    session.is_purchase_session ? 'bg-green-600' : 'bg-[var(--color-primary)]',
+                    item.kind === 'purchase' || (item.kind === 'visit' && item.session.is_purchase_session) ? 'bg-green-600' : 'bg-[var(--color-primary)]',
                   )}
                 >
-                  {formatNumber(number)}
+                  {item.kind === 'purchase' ? <Check className="size-4" /> : formatNumber(number)}
                 </div>
-                <div className={cn('w-0.5 flex-1', index < sessions.length - 1 ? 'bg-sky-200' : 'bg-transparent')} />
+                <div className={cn('w-0.5 flex-1', index < items.length - 1 ? 'bg-sky-200' : 'bg-transparent')} />
               </div>
-              <VisitCard session={session} number={number} t={t} lang={lang} storeLogo={storeLogo} onOpenLink={onOpenLink} />
+              {item.kind === 'purchase' ? (
+                <PurchaseCard purchase={item.purchase} t={t} />
+              ) : (
+                <VisitCard session={item.session} number={number} t={t} lang={lang} storeLogo={storeLogo} onOpenLink={onOpenLink} />
+              )}
             </div>
           </div>
         )
       })}
     </div>
+  )
+}
+
+function PurchaseCard({ purchase, t }: { purchase: JourneyPurchase; t: JourneyCopy }) {
+  const label = purchase.display_order_id || String(purchase.id)
+  return (
+    <article className="min-w-0 flex-1 rounded-2xl border border-green-200 bg-green-50 px-4 py-4 shadow-sm sm:px-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-sm font-semibold text-green-800">{t.purchased}</p>
+          <p className="mt-1 text-base font-bold">#{label}</p>
+        </div>
+        <div className="text-end">
+          <p className="inline-flex items-center gap-1 text-sm font-bold">
+            <SaudiRiyal className="size-4" />
+            {formatMoneyAmount(purchase.total)}
+          </p>
+          <p className="mt-1 text-xs text-[var(--color-muted-foreground)]">{formatDateYmd(purchase.ordered_at)}</p>
+        </div>
+      </div>
+    </article>
   )
 }
 
@@ -755,6 +809,7 @@ function VisitCard({
   const showThumb = home || product || Boolean(image)
   const source = session.source_name?.trim() || ''
   const kind = visitKind(session.visit_type)
+  const trackingLinkName = isTrackingLinkSource(source, session.source_method) ? session.tracking_link_name?.trim() || '' : ''
 
   return (
     <article
@@ -775,10 +830,12 @@ function VisitCard({
                 </p>
               ) : null}
               <div className={cn('flex flex-wrap items-center gap-x-3 gap-y-1.5', pageName && 'mt-2')}>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="text-xs text-[var(--color-muted-foreground)]">{t.visitType}:</span>
-                  <VisitTypeBadge kind={kind} t={t} />
-                </span>
+                {kind === 'ad' ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="text-xs text-[var(--color-muted-foreground)]">{t.visitType}:</span>
+                    <VisitTypeBadge kind="ad" t={t} />
+                  </span>
+                ) : null}
                 <span className="inline-flex items-center gap-1.5 text-sm">
                   <span className="text-xs text-[var(--color-muted-foreground)]">{t.source}:</span>
                   {source === '' ? (
@@ -800,6 +857,9 @@ function VisitCard({
                   </span>
                 ) : null}
               </div>
+              {trackingLinkName ? (
+                <p className="mt-1 text-xs font-medium text-[var(--color-primary)]">{trackingLinkName}</p>
+              ) : null}
             </div>
           </div>
         </div>

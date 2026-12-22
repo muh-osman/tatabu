@@ -23,26 +23,52 @@ class SallaProductMapper
         }
 
         $inventory = $this->inventory($payload);
+        $existing = Product::query()
+            ->where('store_id', $store->id)
+            ->where('external_product_id', $externalId)
+            ->first();
+
+        $attributes = [
+            'name' => $this->name($payload['name'] ?? null),
+            'sku' => isset($payload['sku']) ? (string) $payload['sku'] : null,
+            'price' => $this->price($payload),
+            'currency' => $this->currency($payload),
+            'image_url' => $this->image($payload),
+            'url' => $this->url($payload),
+            'status' => $status ?? $this->status($payload),
+            'inventory_quantity' => $inventory['quantity'],
+            'inventory_infinite' => $inventory['infinite'],
+            'cost' => $this->cost($payload),
+            'category_name' => $this->category($payload),
+            'has_description' => $this->hasDescription($payload),
+        ];
+
+        if ($existing) {
+            foreach (['name', 'sku', 'currency', 'image_url', 'url', 'cost', 'category_name'] as $key) {
+                if ($attributes[$key] === null || $attributes[$key] === '') {
+                    unset($attributes[$key]);
+                }
+            }
+            if (! $this->hasPrice($payload)) {
+                unset($attributes['price']);
+            }
+            if (! array_key_exists('quantity', $payload) && ! array_key_exists('unlimited_quantity', $payload)) {
+                unset($attributes['inventory_quantity'], $attributes['inventory_infinite']);
+            }
+            if ($status === null && ! array_key_exists('status', $payload) && ! array_key_exists('is_available', $payload)) {
+                unset($attributes['status']);
+            }
+            if (! array_key_exists('description', $payload)) {
+                unset($attributes['has_description']);
+            }
+        }
 
         $product = Product::query()->updateOrCreate(
             [
                 'store_id' => $store->id,
                 'external_product_id' => $externalId,
             ],
-            [
-                'name' => $this->name($payload['name'] ?? null),
-                'sku' => isset($payload['sku']) ? (string) $payload['sku'] : null,
-                'price' => $this->price($payload),
-                'currency' => $this->currency($payload),
-                'image_url' => $this->image($payload),
-                'url' => $this->url($payload),
-                'status' => $status ?? $this->status($payload),
-                'inventory_quantity' => $inventory['quantity'],
-                'inventory_infinite' => $inventory['infinite'],
-                'cost' => $this->cost($payload),
-                'category_name' => $this->category($payload),
-                'has_description' => $this->hasDescription($payload),
-            ]
+            $attributes
         );
 
         $this->categories->syncProduct($store, $product, $payload);
@@ -142,14 +168,35 @@ class SallaProductMapper
     /**
      * @param  array<string, mixed>  $payload
      */
-    protected function price(array $payload): float
+    protected function price(array $payload): ?float
     {
+        if (! $this->hasPrice($payload)) {
+            return null;
+        }
+
         $sale = $this->money($payload['sale_price'] ?? null);
         if ($sale > 0) {
             return $sale;
         }
 
         return $this->money($payload['price'] ?? $payload['regular_price'] ?? 0);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function hasPrice(array $payload): bool
+    {
+        foreach (['sale_price', 'price', 'regular_price'] as $key) {
+            if (! array_key_exists($key, $payload) || $payload[$key] === null || $payload[$key] === '') {
+                continue;
+            }
+            if (is_numeric($payload[$key]) || (is_array($payload[$key]) && is_numeric($payload[$key]['amount'] ?? null))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

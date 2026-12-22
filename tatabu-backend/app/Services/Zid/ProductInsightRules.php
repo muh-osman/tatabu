@@ -158,10 +158,10 @@ class ProductInsightRules
         return match ($key) {
             'count' => $published,
             'categories' => false,
-            'empty' => $stockOut,
+            'empty' => $published && $stockOut,
             'out' => $stockOut && (int) ($row['interest_count'] ?? 0) >= $rules['interest'],
             'hidden' => ($row['status'] ?? '') === 'unpublished' && $inStock,
-            'noview' => $covered && $published && $inStock && (int) ($row['no_view_count'] ?? 0) === 0,
+            'noview' => $covered && $published && $inStock && (bool) ($row['published_long_enough'] ?? false) && (int) ($row['no_view_count'] ?? 0) === 0,
             'lowconv' => $published && $visitors >= $rules['noSales'] && (int) ($row['recent_actual_quantity'] ?? 0) === 0,
             'cart' => (int) ($row['recent_cart'] ?? 0) >= $rules['cart'] && (int) ($row['recent_actual_quantity'] ?? 0) === 0,
             'up' => (bool) ($row['change_covered'] ?? false) && (int) ($row['prior_quantity'] ?? 0) >= $rules['minQty'] && $this->atLeast($trend, $rules['growth']),

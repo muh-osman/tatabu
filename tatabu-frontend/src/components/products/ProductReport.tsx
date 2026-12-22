@@ -24,10 +24,10 @@ export function ProductReport({
   lang?: PublicLang
   onBack: () => void
 }) {
-  const [metric, setMetric] = useState<ChartMetric>('quantity_sold')
+  const [metric, setMetric] = useState<ChartMetric>('unique_visitors')
   const [days, setDays] = useState<RangeDays>(30)
   const [openSource, setOpenSource] = useState<string | null>(null)
-  const [view, setView] = useState<'sources' | 'behavior'>('sources')
+  const [view, setView] = useState<'sources' | 'behavior'>('behavior')
   const product = report.product
   const points = useMemo(() => report.chart.slice(-days), [report.chart, days])
   const visits = report.behavior.visits ?? 0
@@ -36,9 +36,9 @@ export function ProductReport({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white px-4 py-3">
+        <h2 className="text-base font-semibold">{product.name || copy.unnamedProduct}</h2>
         <Button variant="outline" size="sm" onClick={onBack}>{copy.backToProducts}</Button>
-        <h2 className="text-lg font-bold">{product.name || copy.unnamedProduct}</h2>
       </div>
 
       <section className="rounded-2xl border bg-white p-4">

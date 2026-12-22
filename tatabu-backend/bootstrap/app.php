@@ -42,5 +42,6 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command('queue:work --stop-when-empty --max-time=55')->everyMinute();
         // Safety net: Zid sometimes returns 200 for order webhooks we cannot parse.
         $schedule->command('zid:sync-orders')->everyFiveMinutes()->withoutOverlapping();
+        $schedule->command('stores:sync-catalogs')->daily()->withoutOverlapping();
     })
     ->create();

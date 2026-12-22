@@ -40,7 +40,7 @@
 | مصدر الزيارة أو نوعها | قاعدة في `traffic_rules` إن كفت، وإلا `TrafficClassifier`؛ رابط التتبع عبر `TrackingLinkMatcher` قبل القواعد |
 | ربط طلب | `OrderSessionLinker` ثم `JourneyAttribution` |
 | رقم في جدول الروابط | `MetricsCalculator` فقط، ثم `docs/METRICS.md` |
-| أداء منتج (سلة أو زد) | `ZidProductPerformance` و`ProductInsightRules` و`OrderEligibility`؛ مزامنة سلة عبر `SallaPerformanceBootstrap`؛ التصنيفات عبر `ProductCategorySync` |
+| أداء منتج (سلة أو زد) | `ZidProductPerformance` و`ProductInsightRules` و`OrderEligibility`؛ مزامنة سلة عبر `SallaCatalogSync` و`SallaPerformanceBootstrap`؛ التصنيفات عبر `ProductCategorySync` بمفتاح Category ID |
 | فوترة المدير | `AdminBillingController` والجداول `plans` / `subscriptions` / `payments` |
 | دمج إعلان TikTok برابط | `TikTokUrlMatcher` و`TikTokCampaignMerger` |
 | صفحة لوحة | `src/pages` ومسار في `src/App.tsx` ودالة في `src/lib/api.ts` |

@@ -193,6 +193,12 @@ class EntryLinksGroupingTest extends TestCase
         $this->assertSame('https://cdn.test/car.webp', $rows['https://shop.test/ar/products/car']['image_url']);
         $this->assertNull($rows['https://shop.test/']['image_url']);
 
+        $store->forceFill(['logo_url' => 'https://cdn.test/logo.png'])->save();
+        $withLogo = collect($this->getJson("/api/entry-links?from={$from}&to={$to}&sort_by=unique_visitors")
+            ->assertOk()
+            ->json('data'))->keyBy('entry_url');
+        $this->assertSame('https://cdn.test/logo.png', $withLogo['https://shop.test/']['image_url']);
+
         $this->getJson('/api/entry-links?from='.$from.'&to='.$to.'&q='.urlencode('كهربائية'))
             ->assertOk()
             ->assertJsonCount(1, 'data')
@@ -201,6 +207,94 @@ class EntryLinksGroupingTest extends TestCase
 
         $this->getJson("/api/entry-links?from={$from}&to={$to}&sort_by=last_purchase_at")
             ->assertOk();
+    }
+
+    public function test_visit_cards_and_columns_follow_excel_unique_counts(): void
+    {
+        [$store] = $this->actingStore();
+        $from = now()->subDays(7)->toDateString();
+        $to = now()->toDateString();
+        $visitor = Visitor::factory()->create(['store_id' => $store->id]);
+
+        $first = $this->sessionFor($store, $visitor, 'https://shop.test/products/car', 'Google', 'ad', now()->subDays(3));
+        $this->event($first, 'add_to_cart');
+        $this->event($first, 'whatsapp_click');
+        EventLog::query()->create([
+            'tracking_session_id' => $first->id,
+            'type' => 'checkout_reached',
+            'meta' => ['url' => 'https://shop.test/cart'],
+            'occurred_at' => $first->started_at,
+        ]);
+
+        $second = $this->sessionFor($store, $visitor, 'https://shop.test/products/car', 'Google', 'organic', now()->subDays(2));
+        $this->event($second, 'add_to_cart');
+        $this->event($second, 'whatsapp_click');
+        PageView::query()->create([
+            'tracking_session_id' => $second->id,
+            'url' => 'https://shop.test/checkout',
+            'viewed_at' => $second->started_at,
+            'duration_seconds' => 12,
+        ]);
+        EventLog::query()->create([
+            'tracking_session_id' => $second->id,
+            'type' => 'checkout_reached',
+            'meta' => ['url' => 'https://shop.test/checkout'],
+            'occurred_at' => $second->started_at,
+        ]);
+
+        $later = $this->sessionFor($store, $visitor, 'https://shop.test/products/car', 'Google', 'organic', now()->subDay());
+        $this->order($store, $later, 80);
+        $cancelled = $this->order($store, $later, 40);
+        $cancelled->forceFill(['status' => 'cancelled'])->save();
+
+        $this->sessionFor($store, Visitor::factory()->create(['store_id' => $store->id]), 'https://shop.test/cart', 'Google', 'organic', now()->subDay());
+        $this->sessionFor($store, Visitor::factory()->create(['store_id' => $store->id]), 'https://shop.test/categories/toys', 'Google', 'organic', now()->subDay());
+        $store->forceFill(['logo_url' => 'https://cdn.test/logo.png'])->save();
+
+        $response = $this->getJson("/api/entry-links?from={$from}&to={$to}&per_page=25&sort_by=add_to_cart&sort_dir=desc")
+            ->assertOk();
+
+        $rows = collect($response->json('data'))->keyBy('entry_url');
+        $this->assertFalse($rows->has('https://shop.test/cart'));
+        $this->assertSame('https://cdn.test/logo.png', $rows['https://shop.test/categories/toys']['image_url']);
+
+        $car = $rows['https://shop.test/products/car'];
+        $this->assertSame(3, $car['visits']);
+        $this->assertSame(1, $car['unique_visitors']);
+        $this->assertSame(1, $car['add_to_cart']);
+        $this->assertSame(1, $car['whatsapp_clicks']);
+        $this->assertSame(1, $car['checkout_reached']);
+        $this->assertSame(1, $car['buyers']);
+        $this->assertSame(1, $car['orders']);
+        $this->assertEquals(80, $car['sales']);
+        $this->assertSame(0, $car['orders_same_session']);
+        $this->assertSame(1, $car['orders_30_days']);
+
+        $response->assertJsonPath('summary.total_add_to_cart', 1)
+            ->assertJsonPath('summary.total_whatsapp', 1)
+            ->assertJsonPath('summary.total_checkout', 1)
+            ->assertJsonPath('summary.total_buyers', 1)
+            ->assertJsonPath('summary.total_sales', 80)
+            ->assertJsonPath('summary.total_orders_same_session', 0)
+            ->assertJsonPath('summary.total_orders_30_days', 1);
+    }
+
+    public function test_returning_buyer_after_45_days_counts_when_a_visit_exists_in_the_last_30_days(): void
+    {
+        [$store] = $this->actingStore();
+        $visitor = Visitor::factory()->create(['store_id' => $store->id]);
+        $this->sessionFor($store, $visitor, 'https://shop.test/products/car', 'Google', 'ad', now()->subDays(50));
+        $recent = $this->sessionFor($store, $visitor, 'https://shop.test/products/car', 'Google', 'organic', now()->subDays(2));
+        $this->order($store, $recent, 90);
+
+        $from = now()->subDays(7)->toDateString();
+        $to = now()->toDateString();
+        $car = collect($this->getJson("/api/entry-links?from={$from}&to={$to}&per_page=10")->json('data'))
+            ->firstWhere('entry_url', 'https://shop.test/products/car');
+
+        $this->assertSame(1, $car['buyers']);
+        $this->assertSame(1, $car['orders']);
+        $this->assertEquals(90, $car['sales']);
     }
 
     public function test_entry_links_default_to_five_per_page(): void
@@ -269,12 +363,13 @@ class EntryLinksGroupingTest extends TestCase
         ]);
     }
 
-    protected function order(Store $store, TrackingSession $session, float $total): void
+    protected function order(Store $store, TrackingSession $session, float $total): Order
     {
-        Order::query()->create([
+        return Order::query()->create([
             'store_id' => $store->id,
             'salla_order_id' => random_int(1000, 999999),
             'visitor_id' => $session->visitor_id,
+            'identity_id' => $session->identity_id,
             'tracking_session_id' => $session->id,
             'first_entry_url' => $session->entry_url,
             'total' => $total,

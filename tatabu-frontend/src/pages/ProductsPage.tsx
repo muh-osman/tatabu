@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
 import { endOfMonth, format, startOfMonth, subDays, subMonths } from 'date-fns'
-import { CalendarDays, Search } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { CalendarDays, Search, Settings2 } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { CategoryTable } from '@/components/products/CategoryTable'
 import { InsightCards } from '@/components/products/InsightCards'
 import { ProductReport } from '@/components/products/ProductReport'
@@ -15,6 +15,7 @@ import { api, getSallaStoreId, getZidStoreId, isZidAnalyticsPath, type Store } f
 import { getCommonCopy } from '@/lib/i18n/appCopy'
 import { getProductsCopy } from '@/lib/i18n/dashboardCopy'
 import {
+  COLUMN_KEYS,
   DEFAULT_COLUMNS,
   applyProductFilters,
   rowsForCard,
@@ -48,6 +49,8 @@ export function ProductsPage() {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(5)
   const [helpCard, setHelpCard] = useState<string | null>(null)
+  const [columns, setColumns] = useState<string[]>(DEFAULT_COLUMNS)
+  const [showColumnPicker, setShowColumnPicker] = useState(false)
   const range = useMemo(() => getRange(preset, from, to), [preset, from, to])
 
   const location = useLocation()
@@ -77,9 +80,14 @@ export function ProductsPage() {
     () => sortProducts(rowsForCard(filtered, selectedCard), sortKey, direction),
     [filtered, selectedCard, sortKey, direction],
   )
-  const suggestions = suggestOpen && search.trim()
-    ? rows.filter((row) => applyProductFilters([row], search).length > 0).slice(0, 8)
+  const suggestions = suggestOpen
+    ? (search.trim() ? rows.filter((row) => applyProductFilters([row], search).length > 0) : rows).slice(0, 8)
     : []
+
+  useEffect(() => {
+    setColumns(readColumns(store?.id))
+    setPage(1)
+  }, [store?.id])
 
   if (meQuery.isLoading) return <p className="text-sm text-[var(--color-muted-foreground)]">{copy.loading}</p>
 
@@ -104,6 +112,7 @@ export function ProductsPage() {
         <p className="mt-1 text-sm text-[var(--color-muted-foreground)]">{copy.subtitle}</p>
       </div>
 
+      {!reportId ? (
       <section className="rounded-2xl border bg-white p-3 shadow-sm">
         <div className="grid gap-3 lg:grid-cols-[minmax(0,1.5fr)_minmax(9rem,0.8fr)]">
           <div className="relative">
@@ -128,7 +137,7 @@ export function ProductsPage() {
                 }}
               />
             </div>
-            {suggestOpen && search.trim() ? (
+            {suggestOpen && (suggestions.length > 0 || search.trim()) ? (
               <div className="absolute z-30 mt-1 max-h-72 w-full overflow-auto rounded-xl border bg-white shadow-lg">
                 {suggestions.length > 0 ? suggestions.map((item) => (
                   <button
@@ -168,8 +177,9 @@ export function ProductsPage() {
           </div>
         </div>
       </section>
+      ) : null}
 
-      {preset === 'custom' ? (
+      {!reportId && preset === 'custom' ? (
         <div className="flex flex-wrap items-end gap-2">
           <label className="text-sm">
             <span className="mb-1 block">{copy.from}</span>
@@ -193,6 +203,8 @@ export function ProductsPage() {
 
       {rows.length > 0 ? (
         <>
+          {!reportId ? (
+            <>
           <InsightCards
             rows={filtered}
             storeRows={rows}
@@ -209,6 +221,8 @@ export function ProductsPage() {
               <Button variant="ghost" size="sm" onClick={() => { setSelectedCard(''); setMode('products') }}>{copy.clearFilter}</Button>
             </div>
           ) : null}
+            </>
+          ) : null}
           {reportId ? (
             reportQuery.isLoading ? <p className="text-sm">{copy.loading}</p>
               : reportQuery.isError ? <p className="text-sm text-red-600">{copy.loadFailed}</p>
@@ -223,10 +237,48 @@ export function ProductsPage() {
           ) : (
             <Card className="min-w-0 overflow-hidden">
               <CardContent className="px-3 pt-4 sm:px-6">
-                <h2 className="mb-3 text-base font-semibold">{copy.tableTitle}</h2>
+                <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <h2 className="text-base font-semibold">{copy.tableTitle}</h2>
+                  <Button variant="ghost" size="sm" onClick={() => setShowColumnPicker((open) => !open)}>
+                    <Settings2 className="size-4" />
+                    {copy.customizeColumns}
+                  </Button>
+                </div>
+                {showColumnPicker ? (
+                  <div className="mb-4 rounded-2xl border bg-[var(--color-muted)]/30 p-3">
+                    <p className="mb-2 text-xs leading-5 text-[var(--color-muted-foreground)]">{copy.columnOrderHint}</p>
+                    <div className="flex flex-wrap gap-2">
+                      {COLUMN_KEYS.map((key) => {
+                        const order = columns.indexOf(key)
+                        const selected = order >= 0
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => {
+                              setColumns((prev) => {
+                                const next = prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]
+                                writeColumns(store?.id, next)
+                                return next
+                              })
+                            }}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs ${selected ? 'border-[var(--color-primary)]/30 bg-white text-[var(--color-primary)]' : 'border-transparent bg-white text-[var(--color-foreground)]'}`}
+                          >
+                            {selected ? (
+                              <span className="inline-flex size-4 items-center justify-center rounded-full bg-[var(--color-primary)] text-[10px] text-white">
+                                {order + 1}
+                              </span>
+                            ) : null}
+                            {copy.columns[key as keyof typeof copy.columns] ?? key}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ) : null}
                 <ProductTable
                   rows={tableRows}
-                  columns={DEFAULT_COLUMNS}
+                  columns={columns}
                   sortKey={sortKey}
                   direction={direction}
                   page={page}
@@ -249,6 +301,27 @@ export function ProductsPage() {
       {helpCard ? <CardHelpDialog card={helpCard} copy={copy} onClose={() => setHelpCard(null)} /> : null}
     </div>
   )
+}
+
+function columnsKey(storeId?: number) {
+  return `tatabu_products_columns_${storeId ?? getSallaStoreId() ?? getZidStoreId() ?? 'default'}`
+}
+
+function readColumns(storeId?: number): string[] {
+  try {
+    const raw = localStorage.getItem(columnsKey(storeId))
+    if (!raw) return DEFAULT_COLUMNS
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return DEFAULT_COLUMNS
+    const next = [...new Set(parsed.filter((key): key is string => typeof key === 'string' && COLUMN_KEYS.includes(key)))]
+    return next.length ? next : DEFAULT_COLUMNS
+  } catch {
+    return DEFAULT_COLUMNS
+  }
+}
+
+function writeColumns(storeId: number | undefined, columns: string[]) {
+  localStorage.setItem(columnsKey(storeId), JSON.stringify(columns))
 }
 
 function getRange(preset: string, from: string, to: string) {

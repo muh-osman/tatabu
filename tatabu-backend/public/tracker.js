@@ -320,7 +320,7 @@
 
   function isCheckoutPage() {
     var path = location.pathname.toLowerCase();
-    return /\/(checkout|cart|payment)(\/|$)/.test(path);
+    return /\/(checkout|payment)(\/|$)/.test(path);
   }
 
   function isThankYouPage() {

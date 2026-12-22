@@ -24,26 +24,52 @@ class ZidProductMapper
 
         $resolvedStatus = $status ?? $this->status($payload);
         $inventory = $this->inventory($payload);
+        $existing = Product::query()
+            ->where('store_id', $store->id)
+            ->where('external_product_id', $externalId)
+            ->first();
+
+        $attributes = [
+            'name' => $this->name($payload['name'] ?? null),
+            'sku' => isset($payload['sku']) ? (string) $payload['sku'] : null,
+            'price' => $this->salePrice($payload),
+            'currency' => $this->currency($payload['currency'] ?? null),
+            'image_url' => $this->image($payload['images'] ?? null),
+            'url' => isset($payload['html_url']) ? (string) $payload['html_url'] : (isset($payload['url']) ? (string) $payload['url'] : null),
+            'status' => $resolvedStatus,
+            'inventory_quantity' => $inventory['quantity'],
+            'inventory_infinite' => $inventory['infinite'],
+            'cost' => $this->cost($payload),
+            'category_name' => $this->category($payload),
+            'has_description' => $this->hasDescription($payload),
+        ];
+
+        if ($existing) {
+            foreach (['name', 'sku', 'currency', 'image_url', 'url', 'cost', 'category_name'] as $key) {
+                if ($attributes[$key] === null || $attributes[$key] === '') {
+                    unset($attributes[$key]);
+                }
+            }
+            if (! $this->hasPrice($payload)) {
+                unset($attributes['price']);
+            }
+            if (! $this->hasInventory($payload)) {
+                unset($attributes['inventory_quantity'], $attributes['inventory_infinite']);
+            }
+            if ($status === null && ! $this->hasStatus($payload)) {
+                unset($attributes['status']);
+            }
+            if (! array_key_exists('short_description', $payload) && ! array_key_exists('description', $payload)) {
+                unset($attributes['has_description']);
+            }
+        }
 
         $product = Product::query()->updateOrCreate(
             [
                 'store_id' => $store->id,
                 'external_product_id' => $externalId,
             ],
-            [
-                'name' => $this->name($payload['name'] ?? null),
-                'sku' => isset($payload['sku']) ? (string) $payload['sku'] : null,
-                'price' => $this->money($payload['price'] ?? 0),
-                'currency' => $this->currency($payload['currency'] ?? null),
-                'image_url' => $this->image($payload['images'] ?? null),
-                'url' => isset($payload['html_url']) ? (string) $payload['html_url'] : (isset($payload['url']) ? (string) $payload['url'] : null),
-                'status' => $resolvedStatus,
-                'inventory_quantity' => $inventory['quantity'],
-                'inventory_infinite' => $inventory['infinite'],
-                'cost' => $this->cost($payload),
-                'category_name' => $this->category($payload),
-                'has_description' => $this->hasDescription($payload),
-            ]
+            $attributes
         );
 
         $this->categories->syncProduct($store, $product, $payload);
@@ -231,8 +257,65 @@ class ZidProductMapper
         return false;
     }
 
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function salePrice(array $payload): ?float
+    {
+        if (! $this->hasPrice($payload)) {
+            return null;
+        }
+
+        $sale = $payload['sale_price'] ?? $payload['discounted_price'] ?? null;
+        $amount = $this->money($sale);
+        if ($amount > 0) {
+            return $amount;
+        }
+
+        return $this->money($payload['price'] ?? $payload['regular_price'] ?? 0);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function hasPrice(array $payload): bool
+    {
+        foreach (['sale_price', 'discounted_price', 'price', 'regular_price'] as $key) {
+            if (! array_key_exists($key, $payload) || $payload[$key] === null || $payload[$key] === '') {
+                continue;
+            }
+            if (is_numeric($payload[$key]) || (is_array($payload[$key]) && is_numeric($payload[$key]['amount'] ?? $payload[$key]['value'] ?? null))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function hasInventory(array $payload): bool
+    {
+        return array_key_exists('quantity', $payload)
+            || array_key_exists('is_infinite', $payload)
+            || is_array($payload['stocks'] ?? null);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function hasStatus(array $payload): bool
+    {
+        return array_key_exists('is_draft', $payload) || array_key_exists('is_published', $payload);
+    }
+
     protected function money(mixed $value): float
     {
+        if (is_array($value)) {
+            return $this->money($value['amount'] ?? $value['value'] ?? 0);
+        }
+
         if (is_int($value) || is_float($value) || (is_string($value) && is_numeric($value))) {
             return round((float) $value, 2);
         }

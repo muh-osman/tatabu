@@ -74,7 +74,7 @@ webhook طلبات ومنتجات                    ├─ orders + ربط ال
 | `scroll_50` | تمرير 50٪ من الصفحة. مرة واحدة لكل رابط صفحة، مع `meta.url` |
 | `whatsapp_click` | نقرة رابط واتساب. مرة واحدة لكل رابط صفحة، مع `meta.url` |
 | `add_to_cart` | نقرة إضافة للسلة، أو حدث سلة `item.added`، أو حدث زد `addToCart`. مرة واحدة لكل منتج |
-| `checkout_reached` | مسار checkout أو cart أو payment، أو حدث زد `startCheckout` |
+| `checkout_reached` | مسار checkout أو payment، أو حدث زد `startCheckout`. صفحة السلة لا ترسل هذا الحدث |
 | `purchase` | صفحة شكر أو حدث زد `purchase`، مع معرّف الطلب أو رمزه إن وُجد |
 | `product_view` | صفحة منتج سلة أو زد، أو حدث سلة `product::viewed`، أو حدث زد `productView` |
 | `session_end` | إخفاء التبويب أو مغادرته |
@@ -130,7 +130,7 @@ Visitor → TrackingSession → PageViews + EventLogs
 - `first_entry_url` و`last_entry_url`
 - `sessions_count`
 
-مدة الرحلة هي الفرق بين أول زيارة في هذه الجلسات ووقت الطلب. صفحة الرحلة تعرض `source_name` و`visit_type` المحفوظين على كل جلسة، ورابط الزيارة هو `entry_url` الأول لتلك الجلسة.
+مدة الرحلة المحفوظة على الطلب هي الفرق بين أول زيارة في هذه الجلسات ووقت الطلب. قائمة رحلة العميل تجمّع الطلبات على `identity_id`، أو على `visitor_id` إن لم توجد هوية، فتعرض بطاقة واحدة للعميل. التفاصيل تعرض جلسات الهوية بالتسلسل الزمني بما فيها الزيارات بعد آخر شراء، مع `source_name` و`visit_type` المحفوظين. اسم رابط التتبع يظهر فقط عندما المصدر رابط تتبع، وشارة الإعلان تظهر فقط عندما `visit_type = ad`. رابط الزيارة هو `entry_url` الأول لتلك الجلسة.
 
 ## المنصات
 
@@ -141,13 +141,13 @@ Visitor → TrackingSession → PageViews + EventLogs
 - أحداث المتجر: `order.created` و`order.updated`، وتُعالج في الطابور. منتجات سلة تُحفظ عبر webhooks المنتجات وخدمات `Salla/*`.
 - سكربت المتجر يقرأ معرّف المتجر من SDK سلة ثم يحمّل `tracker.js`.
 - تجديد التوكن عبر `RefreshSallaTokenJob`.
-- أداء المنتجات على `/products`؛ إن نقص الكتالوج أو بنود الطلب يُزامَنان عند الطلب عبر `SallaPerformanceBootstrap`. التصنيفات تُحفظ في `store_categories` ويُربط المنتج بأكثر من تصنيف.
+- أداء المنتجات على `/products`؛ إن نقص الكتالوج أو بنود الطلب يُزامَنان عند الطلب عبر `SallaPerformanceBootstrap`. مزامنة الكتالوج تجلب كل الصفحات، وتُجدول يومياً عبر `stores:sync-catalogs` مع حفظ `catalog_synced_at` أو `catalog_sync_error`. التصنيفات تُحفظ في `store_categories` بمفتاح Category ID ويُربط المنتج بأكثر من تصنيف.
 
 ### زد
 
 - `stores.platform = zid` و`external_store_id` لمعرّف زد. أعمدة سلة تبقى كما هي لطلبات سلة (`salla_order_id`).
 - `POST /api/webhooks/zid` بـ Basic Auth.
-- الطلبات والمنتجات تُزامَن، وبنود الطلب في `order_items`.
+- الطلبات والمنتجات تُزامَن، وبنود الطلب في `order_items`. تحديث المنتج الجزئي لا يمسح المخزون أو السعر المؤكد بقيمة فارغة. مزامنة الكتالوج اليومية تسجّل `catalog_synced_at` أو `catalog_sync_error`.
 - `tracker.js` نفسه مع `data-platform="zid"`.
 - أداء المنتجات على `/zid/products` عبر نفس `ZidProductPerformance`. غياب حالة النشر يُحفظ `unknown` ولا يُعامل نشراً.
 - `stores.logo_url` يُملأ من المنصة أو من شعار واجهة المتجر عند الحاجة.
@@ -212,8 +212,10 @@ admin_audit_logs
 | `app/Services/Zid/ZidProductPerformance.php` | أرقام أداء المنتجات لسلة وزد |
 | `app/Services/Zid/ProductInsightRules.php` | قواعد بطاقات المنتجات الـ 15 |
 | `app/Services/Tracking/OrderEligibility.php` | أهلية الطلب وصافي الكمية والقيمة بعد الملغى والمرتجع |
-| `app/Services/Catalog/ProductCategorySync.php` | حفظ تصنيفات المتجر وربط المنتج |
+| `app/Services/Catalog/ProductCategorySync.php` | حفظ تصنيفات المتجر بـ Category ID وربط المنتج |
+| `app/Services/Salla/SallaCatalogSync.php` | مزامنة كل صفحات كتالوج سلة |
 | `app/Services/Salla/SallaPerformanceBootstrap.php` | مزامنة كتالوج وبنود سلة عند الحاجة |
+| `app/Console/Commands/SyncStoreCatalogsCommand.php` | مزامنة يومية لكتالوج سلة وزد |
 | `app/Http/Controllers/Api/AdminBillingController.php` | مشتركون وخطط ومدفوعات وسجل تدقيق |
 | `tatabu-frontend/src/App.tsx` | مسارات اللوحة |
 | `tatabu-frontend/src/lib/api.ts` | عميل الواجهة |

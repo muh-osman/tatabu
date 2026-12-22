@@ -95,7 +95,7 @@ class ProductPerformanceTest extends TestCase
 
         $this->assertSame(0, $row['visits']);
         $this->assertSame(0, $row['unique_visitors']);
-        $this->assertSame(0, $row['add_to_cart']);
+        $this->assertSame(1, $row['add_to_cart']);
     }
 
     public function test_lowering_the_visitor_threshold_changes_matching_products(): void
@@ -177,6 +177,66 @@ class ProductPerformanceTest extends TestCase
         $this->assertSame(1, OrderItem::query()->count());
         $this->assertSame('cancelled', Order::query()->where('external_order_id', '9001')->value('status'));
         $this->assertSame($product->id, OrderItem::query()->value('product_id'));
+    }
+
+    public function test_partial_zid_update_keeps_confirmed_inventory_and_sale_price(): void
+    {
+        $store = Store::factory()->zid()->create();
+        $mapper = app(ZidProductMapper::class);
+        $mapper->upsert($store, [
+            'id' => 'sale-1',
+            'name' => 'منتج',
+            'price' => 200,
+            'sale_price' => 150,
+            'quantity' => 7,
+            'is_published' => true,
+        ]);
+        $mapper->upsert($store, [
+            'id' => 'sale-1',
+            'name' => 'منتج محدّث',
+        ]);
+
+        $product = Product::query()->where('external_product_id', 'sale-1')->first();
+        $this->assertSame(7, $product->inventory_quantity);
+        $this->assertEquals(150, $product->price);
+        $this->assertSame('منتج محدّث', $product->name);
+    }
+
+    public function test_categories_with_the_same_name_stay_separate_by_id(): void
+    {
+        $store = Store::factory()->zid()->create();
+        $mapper = app(ZidProductMapper::class);
+        $mapper->upsert($store, [
+            'id' => 'p1',
+            'name' => 'أ',
+            'price' => 10,
+            'categories' => [['id' => 11, 'name' => 'عروض']],
+        ]);
+        $mapper->upsert($store, [
+            'id' => 'p2',
+            'name' => 'ب',
+            'price' => 10,
+            'categories' => [['id' => 22, 'name' => 'عروض']],
+        ]);
+
+        $this->assertSame(2, StoreCategory::query()->where('store_id', $store->id)->where('name', 'عروض')->count());
+    }
+
+    public function test_sold_window_uses_recent_orders_when_the_main_period_is_old(): void
+    {
+        [$store, $user] = $this->actingStore();
+        $product = $this->product($store, 'prod-sold');
+        $this->sale($store, $product, 7, 70, 'new', 0, 0, now()->subDays(2));
+
+        Sanctum::actingAs($user);
+        $from = now()->subDays(90)->toDateString();
+        $to = now()->subDays(60)->toDateString();
+        $row = $this->getJson("/api/products?from={$from}&to={$to}&sold_days=30", ['X-Store-Id' => $store->id])
+            ->assertOk()
+            ->json('data.0');
+
+        $this->assertSame(0, $row['quantity_sold']);
+        $this->assertSame(7, $row['sold_window']);
     }
 
     public function test_product_can_belong_to_more_than_one_category(): void

@@ -69,14 +69,30 @@ class DashboardController extends Controller
             $orders->where('ordered_at', '<=', Carbon::parse($validated['to'])->endOfDay());
         }
 
-        $page = $orders
+        $matched = $orders
             ->orderByDesc('ordered_at')
             ->orderByDesc('id')
-            ->paginate($validated['per_page'] ?? 10);
+            ->get();
 
-        $page->getCollection()->transform(fn (Order $order) => $this->presentOrder($order));
+        $cards = $matched
+            ->groupBy(fn (Order $order) => JourneyAttribution::customerKey($order))
+            ->map(fn ($group) => $this->presentCustomer($group))
+            ->sortByDesc(fn (array $card) => $card['ordered_at'] ?? '')
+            ->values();
 
-        return response()->json($page);
+        $perPage = (int) ($validated['per_page'] ?? 10);
+        $page = max(1, (int) ($validated['page'] ?? 1));
+        $total = $cards->count();
+        $lastPage = max(1, (int) ceil($total / max(1, $perPage)));
+        $page = min($page, $lastPage);
+
+        return response()->json([
+            'data' => $cards->slice(($page - 1) * $perPage, $perPage)->values()->all(),
+            'current_page' => $page,
+            'last_page' => $lastPage,
+            'per_page' => $perPage,
+            'total' => $total,
+        ]);
     }
 
     public function orderJourney(Request $request, int $orderId): JsonResponse
@@ -89,20 +105,33 @@ class DashboardController extends Controller
             ->with(['store', 'visitor', 'identity'])
             ->firstOrFail();
 
-        $sessions = JourneyAttribution::sessionsForOrder($order)
-            ->load(['pageViews', 'eventLogs'])
+        $customerOrders = $this->customerOrders($order);
+        $sessions = JourneyAttribution::sessionsForCustomer($order)
+            ->load(['pageViews', 'eventLogs', 'trackingLink'])
             ->values();
 
-        $presented = $this->presentOrder($order, $sessions);
+        $presented = $this->presentCustomer($customerOrders, $sessions);
         $pageIndex = $this->visitPages->index(Product::query()
             ->where('store_id', $store->id)
             ->get(['external_product_id', 'name', 'image_url', 'url']));
         $storeName = $order->store?->name;
+        $purchaseSessionIds = $customerOrders
+            ->pluck('tracking_session_id')
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->all();
 
         return response()->json([
             'order' => $presented,
+            'orders' => $customerOrders->map(fn (Order $item) => [
+                'id' => $item->id,
+                'display_order_id' => $item->displayOrderId(),
+                'total' => $item->total,
+                'ordered_at' => $item->ordered_at?->toIso8601String(),
+                'tracking_session_id' => $item->tracking_session_id,
+            ])->values()->all(),
             'store_logo_url' => $this->storeLogo->url($store),
-            'sessions' => $sessions->map(function ($session, int $index) use ($order, $pageIndex, $storeName) {
+            'sessions' => $sessions->map(function ($session, int $index) use ($purchaseSessionIds, $pageIndex, $storeName) {
                 $page = $this->visitPages->describe($session, $storeName, $pageIndex);
 
                 return [
@@ -111,6 +140,8 @@ class DashboardController extends Controller
                     'session_number' => $index + 1,
                     'entry_url' => $session->entry_url,
                     'source_name' => $session->source_name,
+                    'source_method' => $session->source_method,
+                    'tracking_link_name' => JourneyAttribution::trackingLinkName($session),
                     'visit_type' => $session->visit_type ?: 'unspecified',
                     'page_title' => $page['page_title'],
                     'product_image_url' => $page['product_image_url'],
@@ -119,7 +150,7 @@ class DashboardController extends Controller
                     'ended_at' => $session->ended_at?->toIso8601String(),
                     'duration_seconds' => $session->durationSeconds(),
                     'page_views_count' => $session->pageViews->count(),
-                    'is_purchase_session' => $session->id === $order->tracking_session_id,
+                    'is_purchase_session' => in_array((int) $session->id, $purchaseSessionIds, true),
                     'page_views' => $session->pageViews
                         ->sortBy('viewed_at')
                         ->values()
@@ -198,7 +229,7 @@ class DashboardController extends Controller
         $validated = $request->validate([
             'from' => ['required', 'date'],
             'to' => ['required', 'date', 'after_or_equal:from'],
-            'sort_by' => ['nullable', 'in:visits,unique_visitors,buyers,last_visit_at,last_purchase_at,orders,conversion_rate,engaged_rate,sales'],
+            'sort_by' => ['nullable', 'in:visits,unique_visitors,buyers,last_visit_at,last_purchase_at,orders,conversion_rate,engaged_rate,bounce_rate,stayed_10s,scroll_50,add_to_cart,whatsapp_clicks,checkout_reached,orders_same_session,orders_30_days,sales'],
             'sort_dir' => ['nullable', 'in:asc,desc'],
             'page' => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', 'in:5,10,25,50,100'],
@@ -236,15 +267,59 @@ class DashboardController extends Controller
         return response()->json(['data' => $urls]);
     }
 
-    protected function presentOrder(Order $order, $sessions = null): array
+    /**
+     * @param  \Illuminate\Support\Collection<int, Order>  $orders
+     * @param  \Illuminate\Support\Collection<int, \App\Models\TrackingSession>|null  $sessions
+     * @return array<string, mixed>
+     */
+    protected function presentCustomer($orders, $sessions = null): array
     {
-        $sessions ??= JourneyAttribution::sessionsForOrder($order);
+        $latest = $orders->sortByDesc(fn (Order $order) => [$order->ordered_at?->timestamp ?? 0, $order->id])->first();
+        $sessions ??= JourneyAttribution::sessionsForCustomer($latest);
+        $sessions->loadMissing('trackingLink');
 
-        $summary = JourneyAttribution::summary($order, $sessions);
-        $payload = $order->makeHidden(['visitor'])->toArray();
-        $payload['display_order_id'] = $order->displayOrderId();
+        $summary = JourneyAttribution::summary($latest, $sessions);
+        $payload = $latest->makeHidden(['visitor'])->toArray();
+        $payload['display_order_id'] = $latest->displayOrderId();
+        $payload['total'] = number_format((float) $orders->sum(fn (Order $order) => (float) $order->total), 2, '.', '');
+        $payload['orders_count'] = $orders->count();
+        $payload['customer_name'] = $orders->first(fn (Order $order) => filled($order->customer_name))?->customer_name ?? $latest->customer_name;
+        $payload['phone'] = $orders->first(fn (Order $order) => filled($order->phone))?->phone ?? $latest->phone;
+        $payload['identity_id'] = $latest->identity_id;
+        $payload['journey_duration_seconds'] = JourneyAttribution::durationSeconds(
+            $sessions->first()?->started_at,
+            $latest->ordered_at
+        );
 
         return array_merge($payload, $summary);
+    }
+
+    /**
+     * @return \Illuminate\Support\Collection<int, Order>
+     */
+    protected function customerOrders(Order $order)
+    {
+        $query = Order::query()
+            ->where('store_id', $order->store_id)
+            ->with(['visitor', 'identity']);
+
+        $identityId = app(\App\Services\Tracking\IdentityResolver::class)->orderIdentityId($order);
+        if ($identityId) {
+            $query->where(function ($inner) use ($identityId, $order) {
+                $inner->where('identity_id', $identityId);
+                if ($order->visitor_id) {
+                    $inner->orWhere(function ($fallback) use ($order) {
+                        $fallback->whereNull('identity_id')->where('visitor_id', $order->visitor_id);
+                    });
+                }
+            });
+        } elseif ($order->visitor_id) {
+            $query->where('visitor_id', $order->visitor_id);
+        } else {
+            $query->where('id', $order->id);
+        }
+
+        return $query->orderBy('ordered_at')->orderBy('id')->get();
     }
 
     protected function isThankYouUrl(string $url): bool

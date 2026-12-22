@@ -31,12 +31,23 @@ export type Order = {
   last_source_name?: string | null
   first_visit_type?: 'ad' | 'organic' | 'unspecified' | null
   last_visit_type?: 'ad' | 'organic' | 'unspecified' | null
+  first_tracking_link_name?: string | null
+  last_tracking_link_name?: string | null
   sessions_count: number
+  orders_count?: number
   ordered_at?: string
   status?: string
   first_visit_at?: string
   last_visit_at?: string
   journey_duration_seconds?: number | null
+}
+
+export type JourneyPurchase = {
+  id: number
+  display_order_id?: string
+  total: string | number
+  ordered_at?: string | null
+  tracking_session_id?: number | null
 }
 
 export type PageView = {
@@ -58,6 +69,8 @@ export type JourneySession = {
   session_number?: number
   entry_url: string
   source_name?: string | null
+  source_method?: string | null
+  tracking_link_name?: string | null
   visit_type?: 'ad' | 'organic' | 'unspecified' | null
   page_title?: string | null
   product_image_url?: string | null
@@ -626,7 +639,7 @@ export const api = {
   },
 
   orderJourney(orderId: number) {
-    return request<{ order: Order; sessions: JourneySession[]; store_logo_url?: string | null }>(`/orders/${orderId}/journey`)
+    return request<{ order: Order; orders?: JourneyPurchase[]; sessions: JourneySession[]; store_logo_url?: string | null }>(`/orders/${orderId}/journey`)
   },
 
   campaigns(params: Record<string, string | number>) {

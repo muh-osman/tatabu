@@ -65,7 +65,7 @@ class ZidProductPerformance
         $context = $this->load($store, $from, $to, $soldDays, true);
         $rules = $context['rules'];
         $row = $this->present($product, $context, $from, $to, $soldDays, $rules);
-        $sessions = $this->sessionsBetween($this->productSessions($product, $context), $from, $to);
+        $sessions = $this->sessionsBetween($this->productSessions($product, $context), $from, $to, $product);
         $lines = $this->eligibleLines($this->linesBetween($this->productLines($product, $context), $from, $to));
         $measured = $this->measure($sessions, $lines, $product, $this->productLines($product, $context));
 
@@ -117,11 +117,15 @@ class ZidProductPerformance
         }
 
         $lineGroups = [];
-        $convertUntil = $to->copy()->addDays(30);
+        $orderUntil = $to->copy();
+        $today = now()->endOfDay();
+        if ($today->gt($orderUntil)) {
+            $orderUntil = $today;
+        }
         $items = OrderItem::query()
-            ->whereHas('order', function ($query) use ($store, $lookback, $convertUntil) {
+            ->whereHas('order', function ($query) use ($store, $lookback, $orderUntil) {
                 $query->where('store_id', $store->id)
-                    ->whereBetween('ordered_at', [$lookback, $convertUntil]);
+                    ->whereBetween('ordered_at', [$lookback, $orderUntil]);
             })
             ->with('order')
             ->get();
@@ -184,12 +188,17 @@ class ZidProductPerformance
     {
         $allSessions = $this->productSessions($product, $context);
         $allLines = $this->productLines($product, $context);
+        $periodSessions = $this->sessionsBetween($allSessions, $from, $to, $product);
         $period = $this->measure(
-            $this->sessionsBetween($allSessions, $from, $to),
+            $periodSessions,
             $this->eligibleLines($this->linesBetween($allLines, $from, $to)),
             $product,
             $allLines,
         );
+        $cartIds = $this->cartIdentitiesBetween($context['sessions'], (string) $product->external_product_id, $from, $to);
+        $viewedCart = count(array_intersect_key($cartIds, array_flip($period['visitor_ids'])));
+        $period['add_to_cart'] = count($cartIds);
+        $period['add_to_cart_rate'] = $this->visits->rate($viewedCart, (int) $period['unique_visitors']);
 
         $behavior = $this->completedWindow($rules['behaviorDays']);
         $change = $this->completedWindow($rules['changeDays']);
@@ -199,19 +208,19 @@ class ZidProductPerformance
         $sold = $this->window($soldDays);
 
         $behaviorMeasure = $this->measure(
-            $this->sessionsBetween($allSessions, $behavior[0], $behavior[1]),
+            $this->sessionsBetween($allSessions, $behavior[0], $behavior[1], $product),
             $this->eligibleLines($this->linesBetween($allLines, $behavior[0], $behavior[1])),
             $product,
             $allLines,
         );
         $changeVisitors = $this->measure(
-            $this->sessionsBetween($allSessions, $change[0], $change[1]),
+            $this->sessionsBetween($allSessions, $change[0], $change[1], $product),
             collect(),
             $product,
             $allLines,
         )['unique_visitors'];
         $priorVisitors = $this->measure(
-            $this->sessionsBetween($allSessions, $priorChange[0], $priorChange[1]),
+            $this->sessionsBetween($allSessions, $priorChange[0], $priorChange[1], $product),
             collect(),
             $product,
             $allLines,
@@ -221,7 +230,7 @@ class ZidProductPerformance
         $soldWindow = $this->quantity($this->eligibleLines($this->linesBetween($allLines, $sold[0], $sold[1])));
         $interestQty = $this->quantity($this->eligibleLines($this->linesBetween($allLines, $interest[0], $interest[1])));
         $noViewCount = $this->measure(
-            $this->sessionsBetween($allSessions, $noView[0], $noView[1]),
+            $this->sessionsBetween($allSessions, $noView[0], $noView[1], $product),
             collect(),
             $product,
             $allLines,
@@ -237,7 +246,7 @@ class ZidProductPerformance
             'external_product_id' => $product->external_product_id,
             'name' => $product->name,
             'sku' => $product->sku,
-            'price' => (float) $product->price,
+            'price' => $product->price === null || (float) $product->price <= 0 ? null : (float) $product->price,
             'currency' => $product->currency,
             'image_url' => $product->image_url,
             'url' => $product->url,
@@ -282,6 +291,9 @@ class ZidProductPerformance
             'no_view_count' => $noViewCount,
             'prior_visitors' => $priorVisitors,
             'visit_trend' => $this->changeRate($changeVisitors, $priorVisitors),
+            'published_long_enough' => $product->status === 'published'
+                && $product->created_at
+                && $product->created_at->lte(now()->subDays(30)),
             'tracking_covered' => $this->storeCovered($context, $noView[0], $noView[1]),
             'change_covered' => $this->storeCovered($context, $priorChange[0], $change[1]),
             'visit_change_covered' => $this->storeCovered($context, $priorChange[0], $priorChange[1])
@@ -317,11 +329,68 @@ class ZidProductPerformance
      * @param  Collection<int, TrackingSession>  $sessions
      * @return Collection<int, TrackingSession>
      */
-    private function sessionsBetween(Collection $sessions, Carbon $from, Carbon $to): Collection
+    private function sessionsBetween(Collection $sessions, Carbon $from, Carbon $to, ?Product $product = null): Collection
     {
-        return $sessions->filter(function (TrackingSession $session) use ($from, $to) {
+        return $sessions->filter(function (TrackingSession $session) use ($from, $to, $product) {
+            if ($product) {
+                return $this->viewedBetween($session, $product, $from, $to);
+            }
+
             return $session->started_at && $session->started_at->betweenIncluded($from, $to);
         })->values();
+    }
+
+    private function viewedBetween(TrackingSession $session, Product $product, Carbon $from, Carbon $to): bool
+    {
+        $canonical = $product->url ? $this->urls->canonical($product->url) : '';
+        foreach ($session->eventLogs as $event) {
+            if ($event->type !== 'product_view' || ! $event->occurred_at) {
+                continue;
+            }
+            $meta = is_array($event->meta) ? $event->meta : [];
+            if ((string) ($meta['product_id'] ?? '') !== (string) $product->external_product_id) {
+                continue;
+            }
+            if ($event->occurred_at->betweenIncluded($from, $to)) {
+                return true;
+            }
+        }
+        foreach ($session->pageViews as $view) {
+            if ($canonical === '' || ! $view->viewed_at || $this->urls->canonical($view->url) !== $canonical) {
+                continue;
+            }
+            if ($view->viewed_at->betweenIncluded($from, $to)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  Collection<int, TrackingSession>  $sessions
+     * @return array<int, true>
+     */
+    private function cartIdentitiesBetween(Collection $sessions, string $externalId, Carbon $from, Carbon $to): array
+    {
+        $ids = [];
+        foreach ($sessions as $session) {
+            foreach ($session->eventLogs as $event) {
+                if ($event->type !== 'add_to_cart' || ! $event->occurred_at || ! $event->occurred_at->betweenIncluded($from, $to)) {
+                    continue;
+                }
+                $meta = is_array($event->meta) ? $event->meta : [];
+                if ((string) ($meta['product_id'] ?? '') !== $externalId) {
+                    continue;
+                }
+                $identity = $this->visits->identity($session);
+                if ($identity) {
+                    $ids[$identity] = true;
+                }
+            }
+        }
+
+        return $ids;
     }
 
     /**
@@ -395,9 +464,9 @@ class ZidProductPerformance
 
         $visits = $sessions->count();
         $unique = count($identities);
-        $cartIds = $this->cartVisitorIds($sessions, $product->external_product_id, $identities);
+        $cartIds = $this->cartVisitorIds($sessions, $product->external_product_id);
         $buyerIds = $this->buyerIds($lines);
-        $converted = $this->convertedVisitorIds($sessions, $allLines, $identities);
+        $converted = $this->convertedVisitorIds($sessions, $lines, $identities, $product);
         $sales = $this->sales($lines);
         $bounce = max(0, $visits - $engaged);
 
@@ -514,7 +583,7 @@ class ZidProductPerformance
      * @param  array<int, true>  $visitorIds
      * @return array<int, true>
      */
-    private function cartVisitorIds(Collection $sessions, string $externalId, array $visitorIds): array
+    private function cartVisitorIds(Collection $sessions, string $externalId): array
     {
         $ids = [];
         foreach ($sessions as $session) {
@@ -522,7 +591,7 @@ class ZidProductPerformance
                 continue;
             }
             $identity = $this->visits->identity($session);
-            if ($identity !== null && isset($visitorIds[$identity])) {
+            if ($identity !== null) {
                 $ids[$identity] = true;
             }
         }
@@ -576,10 +645,10 @@ class ZidProductPerformance
      * @param  array<int, true>  $visitorIds
      * @return array<int, true>
      */
-    private function convertedVisitorIds(Collection $sessions, Collection $allLines, array $visitorIds): array
+    private function convertedVisitorIds(Collection $sessions, Collection $lines, array $visitorIds, ?Product $product = null, ?int $withinDays = null): array
     {
         $purchases = [];
-        foreach ($this->eligibleLines($allLines) as $line) {
+        foreach ($this->eligibleLines($lines) as $line) {
             $identity = $line->order ? $this->visits->orderIdentity($line->order) : null;
             $orderedAt = $line->order?->ordered_at;
             if ($identity && $orderedAt) {
@@ -590,19 +659,55 @@ class ZidProductPerformance
         $converted = [];
         foreach ($sessions as $session) {
             $identity = $this->visits->identity($session);
-            if ($identity === null || ! isset($visitorIds[$identity]) || isset($converted[$identity]) || ! $session->started_at) {
+            if ($identity === null || ! isset($visitorIds[$identity]) || isset($converted[$identity])) {
                 continue;
             }
-            $until = $session->started_at->copy()->addDays(30);
+            $viewedAt = $product ? $this->firstViewAt($session, $product) : $session->started_at;
+            if (! $viewedAt) {
+                continue;
+            }
+            $until = $withinDays ? $viewedAt->copy()->addDays($withinDays) : null;
             foreach ($purchases[$identity] ?? [] as $orderedAt) {
-                if ($orderedAt->greaterThanOrEqualTo($session->started_at) && $orderedAt->lessThanOrEqualTo($until)) {
-                    $converted[$identity] = true;
-                    break;
+                if ($orderedAt->lt($viewedAt)) {
+                    continue;
                 }
+                if ($until && $orderedAt->gt($until)) {
+                    continue;
+                }
+                $converted[$identity] = true;
+                break;
             }
         }
 
         return $converted;
+    }
+
+    private function firstViewAt(TrackingSession $session, Product $product): ?Carbon
+    {
+        $canonical = $product->url ? $this->urls->canonical($product->url) : '';
+        $first = null;
+        foreach ($session->eventLogs as $event) {
+            if ($event->type !== 'product_view' || ! $event->occurred_at) {
+                continue;
+            }
+            $meta = is_array($event->meta) ? $event->meta : [];
+            if ((string) ($meta['product_id'] ?? '') !== (string) $product->external_product_id) {
+                continue;
+            }
+            if ($first === null || $event->occurred_at->lt($first)) {
+                $first = $event->occurred_at;
+            }
+        }
+        foreach ($session->pageViews as $view) {
+            if ($canonical === '' || ! $view->viewed_at || $this->urls->canonical($view->url) !== $canonical) {
+                continue;
+            }
+            if ($first === null || $view->viewed_at->lt($first)) {
+                $first = $view->viewed_at;
+            }
+        }
+
+        return $first ?? ($session->started_at ? Carbon::parse($session->started_at) : null);
     }
 
     /**
@@ -828,13 +933,22 @@ class ZidProductPerformance
      */
     private function storeCovered(array $context, Carbon $from, Carbon $to): bool
     {
+        $end = $to->gt(now()) ? now() : $to;
+        $coversStart = false;
+        $coversEnd = false;
         foreach ($context['sessions'] as $session) {
-            if ($session->started_at && $session->started_at->betweenIncluded($from, $to)) {
-                return true;
+            if (! $session->started_at) {
+                continue;
+            }
+            if ($session->started_at->lte($from->copy()->endOfDay())) {
+                $coversStart = true;
+            }
+            if ($session->started_at->gte($end->copy()->startOfDay())) {
+                $coversEnd = true;
             }
         }
 
-        return false;
+        return $coversStart && $coversEnd;
     }
 
     /**
@@ -1005,7 +1119,7 @@ class ZidProductPerformance
     {
         $summary = $measured['summary'];
         $visits = $summary['visits'];
-        $within30 = count($this->convertedVisitorIds($sessions, $allLines, $summary['identities']));
+        $within30 = count($this->convertedVisitorIds($sessions, $allLines, $summary['identities'], $product, 30));
         $steps = [
             ['key' => 'visits', 'count' => $visits],
             ['key' => 'stayed_10s', 'count' => $summary['stayed_10s']],

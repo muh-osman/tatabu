@@ -125,7 +125,8 @@ export function applyProductFilters(
 }
 
 export function rowsForCard(rows: ProductPerformanceRow[], card: string) {
-  if (!card || card === 'categories' || card === 'count') return rows
+  if (!card || card === 'categories') return rows
+  if (card === 'count') return rows.filter((row) => row.published)
   return rows.filter((row) => row.matches.includes(card))
 }
 

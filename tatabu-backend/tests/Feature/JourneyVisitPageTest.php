@@ -145,6 +145,103 @@ class JourneyVisitPageTest extends TestCase
         $this->assertNull($sessions[1]['product_image_url']);
     }
 
+    public function test_orders_are_grouped_by_identity_and_journey_keeps_visits_after_purchase(): void
+    {
+        $store = $this->actingStore();
+        $first = $this->makeVisit($store, 'https://shop.test/products/car', [
+            ['url' => 'https://shop.test/products/car', 'title' => 'سيارة'],
+        ], null, 5, 'Google', 'organic');
+        $first['visitor']->forceFill(['identity_id' => \App\Models\Identity::query()->create(['store_id' => $store->id])->id])->save();
+        $first['session']->forceFill(['identity_id' => $first['visitor']->identity_id])->save();
+
+        $second = $this->makeVisit($store, 'https://shop.test/', [
+            ['url' => 'https://shop.test/', 'title' => 'الرئيسية'],
+        ], $first['visitor'], 1, 'Snapchat', 'ad');
+        $second['session']->forceFill(['identity_id' => $first['visitor']->identity_id])->save();
+
+        $after = $this->makeVisit($store, 'https://shop.test/pages/contact', [
+            ['url' => 'https://shop.test/pages/contact', 'title' => 'تواصل'],
+        ], $first['visitor'], 0, 'Google', 'organic');
+        $after['session']->forceFill([
+            'identity_id' => $first['visitor']->identity_id,
+            'started_at' => now()->addHour(),
+            'last_activity_at' => now()->addHour()->addMinutes(2),
+        ])->save();
+
+        $orderA = Order::query()->create([
+            'store_id' => $store->id,
+            'visitor_id' => $first['visitor']->id,
+            'identity_id' => $first['visitor']->identity_id,
+            'tracking_session_id' => $first['session']->id,
+            'salla_order_id' => 11,
+            'customer_name' => 'يحي المالكي',
+            'phone' => '966569920945',
+            'total' => 750,
+            'ordered_at' => now()->subDays(4),
+        ]);
+        Order::query()->create([
+            'store_id' => $store->id,
+            'visitor_id' => $first['visitor']->id,
+            'identity_id' => $first['visitor']->identity_id,
+            'tracking_session_id' => $second['session']->id,
+            'salla_order_id' => 12,
+            'customer_name' => 'يحي المالكي',
+            'phone' => '966569920945',
+            'total' => 750,
+            'ordered_at' => now()->subDay(),
+        ]);
+
+        $list = $this->getJson('/api/orders')->assertOk();
+        $list->assertJsonPath('total', 1);
+        $list->assertJsonPath('data.0.customer_name', 'يحي المالكي');
+        $list->assertJsonPath('data.0.orders_count', 2);
+        $this->assertEquals(1500, (float) $list->json('data.0.total'));
+
+        $journey = $this->getJson('/api/orders/'.$orderA->id.'/journey')->assertOk();
+        $this->assertCount(3, $journey->json('sessions'));
+        $this->assertCount(2, $journey->json('orders'));
+        $this->assertSame('Snapchat', $journey->json('sessions.1.source_name'));
+        $this->assertSame('ad', $journey->json('sessions.1.visit_type'));
+    }
+
+    public function test_tracking_link_name_is_returned_only_for_tracking_link_source(): void
+    {
+        $store = $this->actingStore();
+        $link = \App\Models\TrackingLink::query()->create([
+            'store_id' => $store->id,
+            'code' => 'abc123',
+            'name' => 'إعلان السيارات الكهربائية',
+            'destination_url' => 'https://shop.test/products/car',
+            'status' => 'active',
+        ]);
+        $visit = $this->makeVisit($store, 'https://shop.test/products/car?tt=abc123', [
+            ['url' => 'https://shop.test/products/car?tt=abc123', 'title' => 'سيارة'],
+        ], null, 2, 'رابط تتبع', 'ad');
+        $visit['session']->forceFill([
+            'tracking_link_id' => $link->id,
+            'source_method' => 'tracking_link',
+        ])->save();
+
+        $order = Order::query()->create([
+            'store_id' => $store->id,
+            'visitor_id' => $visit['visitor']->id,
+            'tracking_session_id' => $visit['session']->id,
+            'salla_order_id' => 77,
+            'customer_name' => 'عبدالله خالد',
+            'total' => 166,
+            'ordered_at' => now(),
+        ]);
+
+        $this->getJson('/api/orders')
+            ->assertOk()
+            ->assertJsonPath('data.0.last_tracking_link_name', 'إعلان السيارات الكهربائية')
+            ->assertJsonPath('data.0.last_source_name', 'رابط تتبع');
+
+        $this->getJson('/api/orders/'.$order->id.'/journey')
+            ->assertOk()
+            ->assertJsonPath('sessions.0.tracking_link_name', 'إعلان السيارات الكهربائية');
+    }
+
     protected function actingStore(): Store
     {
         $user = User::factory()->create();

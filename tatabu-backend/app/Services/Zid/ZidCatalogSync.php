@@ -47,6 +47,10 @@ class ZidCatalogSync
         } while ($next && $page <= 100);
 
         $this->syncCategories($store);
+        $store->forceFill([
+            'catalog_synced_at' => now(),
+            'catalog_sync_error' => null,
+        ])->save();
 
         return $saved;
     }
@@ -74,6 +78,7 @@ class ZidCatalogSync
         try {
             $this->sync($store);
         } catch (ZidApiException $e) {
+            $store->forceFill(['catalog_sync_error' => mb_substr($e->getMessage(), 0, 500)])->save();
             Log::warning('zid.catalog.sync_failed', [
                 'store_id' => $store->id,
                 'message' => $e->getMessage(),

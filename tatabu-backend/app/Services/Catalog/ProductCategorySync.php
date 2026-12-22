@@ -89,8 +89,9 @@ class ProductCategorySync
         $existing = null;
         if ($externalId) {
             $existing = (clone $query)->where('external_id', $externalId)->first();
+        } else {
+            $existing = (clone $query)->whereNull('external_id')->where('name', $name)->first();
         }
-        $existing ??= (clone $query)->where('name', $name)->first();
 
         if ($existing) {
             $existing->fill([

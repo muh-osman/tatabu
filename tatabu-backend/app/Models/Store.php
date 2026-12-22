@@ -27,6 +27,8 @@ class Store extends Model
         'token_expires_at',
         'status',
         'product_insight_rules',
+        'catalog_synced_at',
+        'catalog_sync_error',
     ];
 
     protected $hidden = [
@@ -45,6 +47,7 @@ class Store extends Model
             'token_expires_at' => 'datetime',
             'claim_code_expires_at' => 'datetime',
             'product_insight_rules' => 'array',
+            'catalog_synced_at' => 'datetime',
         ];
     }
 

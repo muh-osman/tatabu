@@ -25,7 +25,11 @@ class OrderEligibility
             return self::CANCELLED;
         }
 
-        if ($this->matches($slug, ['refunded', 'reversed', 'returned', 'restored', 'refund', 'partially_refunded', 'partial_refund'])
+        if ($this->matches($slug, ['partially_refunded', 'partial_refund', 'partially_returned', 'partial_return'])) {
+            return self::ELIGIBLE;
+        }
+
+        if ($this->matches($slug, ['refunded', 'reversed', 'returned', 'restored', 'refund'])
             || str_contains($slug, 'refund')
             || str_contains($slug, 'return')
             || str_contains($slug, 'revers')) {
@@ -52,6 +56,63 @@ class OrderEligibility
         }
 
         return ! $this->isCancelled($order->status);
+    }
+
+    public function isEligiblePurchase(?Order $order): bool
+    {
+        if (! $order || $this->isCancelled($order->status) || $this->isRefunded($order->status)) {
+            return false;
+        }
+
+        $items = $order->relationLoaded('items') ? $order->items : $order->items()->get();
+        if ($items->isEmpty()) {
+            return true;
+        }
+
+        return $items->contains(function (OrderItem $line) use ($order) {
+            $line->setRelation('order', $order);
+
+            return $this->netQuantity($line) > 0;
+        });
+    }
+
+    public function netOrderSales(?Order $order): float
+    {
+        if (! $this->isEligiblePurchase($order)) {
+            return 0.0;
+        }
+
+        $items = $order->relationLoaded('items') ? $order->items : $order->items()->get();
+        $orderTotal = round((float) $order->total, 2);
+        if ($items->isEmpty()) {
+            return $orderTotal;
+        }
+
+        $gross = round((float) $items->sum(fn (OrderItem $line) => (float) $line->total), 2);
+        $returned = 0.0;
+        foreach ($items as $line) {
+            $returnedTotal = (float) ($line->returned_total ?? 0);
+            if ($returnedTotal > 0) {
+                $returned += $returnedTotal;
+                continue;
+            }
+
+            $quantity = max(0, (int) $line->quantity);
+            $returnedQty = max(0, (int) ($line->returned_quantity ?? 0));
+            if ($returnedQty > 0 && $quantity > 0) {
+                $returned += (float) $line->total * (min($returnedQty, $quantity) / $quantity);
+            }
+        }
+        $returned = round($returned, 2);
+        if ($returned <= 0) {
+            return $orderTotal;
+        }
+
+        if ($gross > 0 && $orderTotal + 0.009 < $gross) {
+            return $orderTotal;
+        }
+
+        return round(max(0, $orderTotal - $returned), 2);
     }
 
     public function netQuantity(OrderItem $line): int

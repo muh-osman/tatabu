@@ -196,6 +196,24 @@ function suggestionLabel(item: EntryLinkSuggestion, homepage: string) {
 
 const pct = (value?: number | null) => formatPercent(value, 0)
 
+const COLUMN_SORT: Record<string, string> = {
+  unique_visitors: 'unique_visitors',
+  bounce_rate: 'bounce_rate',
+  engaged_rate: 'engaged_rate',
+  stayed_10s: 'stayed_10s',
+  scroll_50: 'scroll_50',
+  add_to_cart: 'add_to_cart',
+  whatsapp: 'whatsapp_clicks',
+  checkout: 'checkout_reached',
+  buyers: 'buyers',
+  orders_same_session: 'orders_same_session',
+  orders_30_days: 'orders_30_days',
+  sales: 'sales',
+  conversion_rate: 'conversion_rate',
+  last_visit: 'last_visit_at',
+  last_purchase: 'last_purchase_at',
+}
+
 export function EntryLinksPage() {
   const { lang } = usePublicLang()
   const navigate = useNavigate()
@@ -209,6 +227,7 @@ export function EntryLinksPage() {
   const [from, setFrom] = useState(searchParams.get('from') || format(subDays(new Date(), 30), 'yyyy-MM-dd'))
   const [to, setTo] = useState(searchParams.get('to') || format(new Date(), 'yyyy-MM-dd'))
   const [sortBy, setSortBy] = useState('unique_visitors')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
   const [minVisits, setMinVisits] = useState(0)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<PageSize>(readPageSize)
@@ -240,13 +259,13 @@ export function EntryLinksPage() {
   }, [storeId])
 
   const query = useQuery({
-    queryKey: ['entry-links', storeId, range, sortBy, minVisits, page, pageSize, debouncedSearch],
+    queryKey: ['entry-links', storeId, range, sortBy, sortDir, minVisits, page, pageSize, debouncedSearch],
     queryFn: () =>
       api.entryLinks({
         from: range.from,
         to: range.to,
         sort_by: sortBy,
-        sort_dir: 'desc',
+        sort_dir: sortDir,
         page,
         per_page: pageSize,
         min_visits: minVisits,
@@ -399,7 +418,10 @@ export function EntryLinksPage() {
             </Select>
           </FilterSelect>
           <FilterSelect label={copy.sortBy}>
-            <Select value={sortBy} onChange={(e) => resetPage(() => setSortBy(e.target.value))}>
+            <Select value={sortBy} onChange={(e) => resetPage(() => {
+              setSortBy(e.target.value)
+              setSortDir('desc')
+            })}>
               <option value="unique_visitors">{copy.sortUniqueVisitors}</option>
               <option value="buyers">{copy.sortBuyers}</option>
               <option value="conversion_rate">{copy.sortConversion}</option>
@@ -476,14 +498,33 @@ export function EntryLinksPage() {
                   <TableHeader>
                     <TableRow>
                       <TableHead className="min-w-[14rem]">{copy.colEntryPage}</TableHead>
-                      {columns.map((key) => (
+                      {columns.map((key) => {
+                        const sortKey = COLUMN_SORT[key]
+                        const active = sortKey && sortBy === sortKey
+                        return (
                         <TableHead key={key} className="whitespace-nowrap text-end">
                           <span className="inline-flex items-center justify-end">
-                            {columnOptions.find((item) => item.key === key)?.label}
+                            {sortKey ? (
+                              <button
+                                type="button"
+                                className="font-medium"
+                                onClick={() => resetPage(() => {
+                                  if (sortBy === sortKey) {
+                                    setSortDir((current) => current === 'desc' ? 'asc' : 'desc')
+                                    return
+                                  }
+                                  setSortBy(sortKey)
+                                  setSortDir('desc')
+                                })}
+                              >
+                                {columnOptions.find((item) => item.key === key)?.label} {active ? (sortDir === 'desc' ? '↓' : '↑') : ''}
+                              </button>
+                            ) : columnOptions.find((item) => item.key === key)?.label}
                             {INFO_KEYS.has(key) && <InfoTip label={`${copy.infoAria} ${columnOptions.find((item) => item.key === key)?.label ?? ''}`} text={infoText(key, copy)} />}
                           </span>
                         </TableHead>
-                      ))}
+                        )
+                      })}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -718,11 +759,11 @@ function renderColumn(row: CampaignRow, key: string, lang: PublicLang) {
   if (key === 'conversion_rate') return pct(row.conversion_rate)
   if (key === 'engaged_rate') return pct(row.engaged_rate)
   if (key === 'bounce_rate') return pct(row.bounce_rate)
-  if (key === 'stayed_10s') return pct(row.stayed_10s_rate)
-  if (key === 'scroll_50') return pct(row.scroll_50_rate)
-  if (key === 'whatsapp') return pct(row.whatsapp_rate)
-  if (key === 'checkout') return pct(row.checkout_rate)
-  if (key === 'orders_same_session') return pct(row.orders_same_session_rate)
-  if (key === 'orders_30_days') return pct(row.orders_30_days_rate)
+  if (key === 'stayed_10s') return formatNumber(row.stayed_10s)
+  if (key === 'scroll_50') return formatNumber(row.scroll_50)
+  if (key === 'whatsapp') return formatNumber(row.whatsapp_clicks)
+  if (key === 'checkout') return formatNumber(row.checkout_reached)
+  if (key === 'orders_same_session') return formatNumber(row.orders_same_session)
+  if (key === 'orders_30_days') return formatNumber(row.orders_30_days)
   return '—'
 }

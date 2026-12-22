@@ -16,7 +16,7 @@ class SallaCatalogSync
         private readonly ProductCategorySync $categories,
     ) {}
 
-    public function sync(Store $store, int $pages = 5): int
+    public function sync(Store $store, int $pages = 1000): int
     {
         $store = $this->tokens->refreshIfNeeded($store);
         if (! filled($store->access_token) || $store->status !== 'active') {
@@ -36,6 +36,9 @@ class SallaCatalogSync
                 ]);
 
             if (! $response->successful()) {
+                $store->forceFill([
+                    'catalog_sync_error' => 'HTTP '.$response->status(),
+                ])->save();
                 Log::warning('salla.catalog.sync_failed', [
                     'store_id' => $store->id,
                     'status' => $response->status(),
@@ -59,6 +62,10 @@ class SallaCatalogSync
         } while ($page <= $totalPages && $page <= $pages);
 
         $this->syncCategories($store);
+        $store->forceFill([
+            'catalog_synced_at' => now(),
+            'catalog_sync_error' => null,
+        ])->save();
 
         return $saved;
     }
@@ -83,11 +90,12 @@ class SallaCatalogSync
         }
     }
 
-    public function syncQuietly(Store $store, int $pages = 5): void
+    public function syncQuietly(Store $store, int $pages = 1000): void
     {
         try {
             $this->sync($store, $pages);
         } catch (\Throwable $e) {
+            $store->forceFill(['catalog_sync_error' => mb_substr($e->getMessage(), 0, 500)])->save();
             Log::warning('salla.catalog.sync_failed', [
                 'store_id' => $store->id,
                 'message' => $e->getMessage(),
