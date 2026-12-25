@@ -279,7 +279,7 @@ class EntryLinksGroupingTest extends TestCase
             ->assertJsonPath('summary.total_orders_30_days', 1);
     }
 
-    public function test_returning_buyer_after_45_days_counts_when_a_visit_exists_in_the_last_30_days(): void
+    public function test_returning_buyer_after_45_days_stays_on_the_first_known_visit(): void
     {
         [$store] = $this->actingStore();
         $visitor = Visitor::factory()->create(['store_id' => $store->id]);
@@ -287,14 +287,21 @@ class EntryLinksGroupingTest extends TestCase
         $recent = $this->sessionFor($store, $visitor, 'https://shop.test/products/car', 'Google', 'organic', now()->subDays(2));
         $this->order($store, $recent, 90);
 
-        $from = now()->subDays(7)->toDateString();
+        $recentFrom = now()->subDays(7)->toDateString();
         $to = now()->toDateString();
-        $car = collect($this->getJson("/api/entry-links?from={$from}&to={$to}&per_page=10")->json('data'))
+        $recentCar = collect($this->getJson("/api/entry-links?from={$recentFrom}&to={$to}&per_page=10")->json('data'))
             ->firstWhere('entry_url', 'https://shop.test/products/car');
 
-        $this->assertSame(1, $car['buyers']);
-        $this->assertSame(1, $car['orders']);
-        $this->assertEquals(90, $car['sales']);
+        $this->assertSame(0, $recentCar['buyers'] ?? 0);
+        $this->assertSame(0, $recentCar['orders'] ?? 0);
+
+        $firstFrom = now()->subDays(50)->toDateString();
+        $firstCar = collect($this->getJson("/api/entry-links?from={$firstFrom}&to={$to}&per_page=10")->json('data'))
+            ->firstWhere('entry_url', 'https://shop.test/products/car');
+
+        $this->assertSame(1, $firstCar['buyers']);
+        $this->assertSame(1, $firstCar['orders']);
+        $this->assertEquals(90, $firstCar['sales']);
     }
 
     public function test_entry_links_default_to_five_per_page(): void

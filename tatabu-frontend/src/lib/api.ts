@@ -200,24 +200,88 @@ export type CampaignRow = {
 }
 
 export type TikTokMetrics = {
-  spend: number
-  cpm: number
-  impressions: number
-  clicks: number
-  cpc: number
-  ctr: number
-  add_to_cart: number
-  initiate_checkout: number
-  complete_payment: number
-  complete_payment_roas: number
-  cost_per_complete_payment: number
-  matched: boolean
+  spend: number | null
+  cpm: number | null
+  impressions: number | null
+  clicks: number | null
+  cpc: number | null
+  ctr: number | null
+  add_to_cart: number | null
+  initiate_checkout: number | null
+  complete_payment: number | null
+  purchase_value?: number | null
+  conversion_rate?: number | null
+  complete_payment_roas?: number | null
+  cost_per_complete_payment?: number | null
+  roas?: number | null
+  matched?: boolean
 }
 
-export type TikTokCampaignRow = CampaignRow & {
-  campaign_name?: string | null
+export type TikTokCampaignRow = {
+  id: string
+  name: string
+  level: 'campaign' | 'adgroup' | 'ad'
   campaign_id?: string | null
+  adgroup_id?: string | null
+  ad_id?: string | null
+  status?: string | null
+  status_key?: 'on' | 'off' | 'unknown'
+  status_label?: string | null
+  landing_page_url?: string | null
+  unique_visitors: number
+  visits: number
+  engaged_count: number
+  engaged_rate: number | null
+  bounce_rate: number | null
+  stayed_10s: number
+  scroll_50: number
+  whatsapp_clicks: number
+  add_to_cart: number
+  checkout_reached: number
+  buyers: number
+  orders: number
+  conversion_rate: number | null
+  sales: number
+  cpa: number | null
+  roas: number | null
+  spend: number | null
+  impressions: number | null
+  clicks: number | null
   tiktok: TikTokMetrics
+}
+
+export type TikTokCampaignSummary = {
+  spend: number | null
+  impressions: number | null
+  clicks: number | null
+  cpm: number | null
+  cpc: number | null
+  ctr: number | null
+  purchase_value: number | null
+  complete_payment: number | null
+  tiktok_roas: number | null
+  unique_visitors: number
+  buyers: number
+  orders: number
+  sales: number
+  conversion_rate: number | null
+  cpa: number | null
+  roas: number | null
+}
+
+export type TikTokCampaignProduct = {
+  name?: string | null
+  image_url?: string | null
+  quantity: number
+}
+
+export type TikTokCampaignCustomer = {
+  identity_id: number
+  name?: string | null
+  sales: number
+  positions: string[]
+  first_touch_at?: string | null
+  order_id?: number
 }
 
 export type TikTokStatus = {
@@ -642,6 +706,10 @@ export const api = {
     return request<{ order: Order; orders?: JourneyPurchase[]; sessions: JourneySession[]; store_logo_url?: string | null }>(`/orders/${orderId}/journey`)
   },
 
+  identityJourney(identityId: number) {
+    return request<{ order: Order; orders?: JourneyPurchase[]; sessions: JourneySession[]; store_logo_url?: string | null }>(`/identities/${identityId}/journey`)
+  },
+
   campaigns(params: Record<string, string | number>) {
     const query = new URLSearchParams(
       Object.entries(params).map(([k, v]) => [k, String(v)])
@@ -739,7 +807,38 @@ export const api = {
       has_more: boolean
       connected: boolean
       warning?: string | null
+      summary?: TikTokCampaignSummary
+      level?: string
     }>(`/tiktok/campaigns?${query}`)
+  },
+
+  tiktokCampaignReport(params: Record<string, string | number>) {
+    const query = new URLSearchParams(
+      Object.entries(params).map(([k, v]) => [k, String(v)])
+    )
+    return request<{
+      data: TikTokCampaignRow | null
+      products: TikTokCampaignProduct[]
+      customers: TikTokCampaignCustomer[]
+      connected: boolean
+      warning?: string | null
+    }>(`/tiktok/campaigns/report?${query}`)
+  },
+
+  async tiktokCampaignExport(params: Record<string, string | number>) {
+    const query = new URLSearchParams(
+      Object.entries(params).map(([k, v]) => [k, String(v)])
+    )
+    const headers: Record<string, string> = { Accept: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }
+    const token = getToken()
+    if (token) headers.Authorization = `Bearer ${token}`
+    const storeId = getStoreId()
+    if (storeId) headers['X-Store-Id'] = storeId
+    const response = await fetch(`${API_URL}/tiktok/campaigns/export?${query}`, { headers })
+    if (!response.ok) {
+      throw new Error('export failed')
+    }
+    return response.blob()
   },
 
   forgotPassword(email: string) {

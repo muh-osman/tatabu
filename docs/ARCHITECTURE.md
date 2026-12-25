@@ -56,7 +56,7 @@ webhook طلبات ومنتجات                    ├─ orders + ربط ال
 الجلسة فترة نشاط. حد الصمت **30 دقيقة** في المتصفح وفي الخادم (`SessionResolver::SESSION_TIMEOUT_MINUTES`).
 
 - `session_id` رقم UUID يُحفظ في `localStorage` تحت `_tatabu_sid`.
-- `entry_url` هو أول عنوان في الجلسة بعد تطبيع الرابط. إذا سبق حدث أول مشاهدة صفحة، تعتمد المشاهدة الأولى رابط الدخول وتصنيفه. صفحة الزيارات وتقرير الرابط يجمّعان عبر `EntryUrlNormalizer` بعد حذف معلمات التتبع. حملات TikTok تبقى على الرابط الخام، وعلى تعريف التفاعل الأضيق في [DECISIONS.md](DECISIONS.md) (D10). صفحة الزيارات تستبدل على صف الرابط الأساسي الزوار الفريدين والمشترين والتفاعل الأوسع (D24). رابط التتبع النشط (`tt`) يُربط بـ `tracking_link_id` عند الإنشاء ويسبق قواعد المصدر (D25).
+- `entry_url` هو أول عنوان في الجلسة بعد تطبيع الرابط. إذا سبق حدث أول مشاهدة صفحة، تعتمد المشاهدة الأولى رابط الدخول وتصنيفه. صفحة الزيارات وتقرير الرابط يجمّعان عبر `EntryUrlNormalizer` بعد حذف معلمات التتبع. رابط دخول الجلسة الأول لا يُستبدل. دخول رابط إعلان مختلف أثناء الجلسة يسجّل صفاً في `external_touches` دون زيادة الزيارات. حملات TikTok تستخدم التفاعل الأوسع والارتداد المتمم (D10). صفحة الزيارات تستبدل على صف الرابط الأساسي الزوار الفريدين والمشترين والتفاعل الأوسع (D24). رابط التتبع النشط (`tt`) يُربط بـ `tracking_link_id` عند الإنشاء ويسبق قواعد المصدر (D25). إسناد المبيعات لأول مصدر معروف بلا حد زمني (D9).
 - عند تجاوز 30 دقيقة يُغلق السجل القائم بـ `ended_at = last_activity_at` وتُفتح جلسة جديدة عند مشاهدة صفحة أو حدث.
 - `session_end` من المتصفح يسجّل توقف النشاط ومدة الصفحة المفتوحة. لا يُنهي الجلسة وحده، ولا يفتح جلسة إن لم توجد جلسة سارية.
 - `identity` يربط Customer ID على الزائر والجلسة المفتوحة. لا يفتح جلسة مستقلة، إلا عند تبديل حساب مؤكد حتى تستمر الزيارة على الهوية الجديدة.
@@ -155,8 +155,9 @@ Visitor → TrackingSession → PageViews + EventLogs
 ### TikTok Ads
 
 - OAuth على حساب المستخدم.
-- الإنفاق ونتائج الإعلانات تُسحب للفترة، ثم تُدمج مع صفوف التتبع التي يراها `TikTokUrlMatcher` حركة TikTok (`ttclid` أو `utm_source=tiktok` أو وسيط مدفوع يذكر TikTok).
-- فشل واجهة TikTok لا يُسقط الصفحة؛ يُرجع تحذيراً وصفوف التتبع المتاحة.
+- الإنفاق ونتائج الإعلانات تُسحب للفترة مع حالات الحملة والمجموعة والإعلان، ثم تُعرض على ثلاثة مستويات.
+- الربط يتم عبر `TikTokAdIdResolver` من معرفات الرابط المستبدلة بعد مطابقة كتالوج الحساب، ومن لمسات `external_touches`.
+- فشل واجهة TikTok لا يُسقط الصفحة؛ يُرجع تحذيراً.
 
 ## الجداول الأساسية
 
@@ -166,6 +167,7 @@ stores 1──N identities
 identities 1──N identity_links
 stores 1──N tracking_sessions
 stores 1──N tracking_links
+stores 1──N external_touches
 stores 1──N orders
 stores 1──N products
 stores 1──N store_categories
@@ -178,6 +180,7 @@ identities 1──N tracking_sessions
 tracking_sessions 1──N page_views
 tracking_sessions 1──N event_logs
 tracking_sessions N──1 tracking_links (اختياري)
+tracking_sessions 1──N external_touches
 orders N──1 tracking_sessions (اختياري)
 orders N──1 visitors (اختياري)
 
@@ -186,6 +189,7 @@ traffic_rules
 products 1── عبر external id ── order_items
 order_items.returned_quantity / returned_total للمرتجع الجزئي
 tiktok_connections على users
+tiktok_catalog_items على اتصال TikTok
 
 users 1──1 subscriptions
 plans 1──N subscriptions
@@ -207,7 +211,9 @@ admin_audit_logs
 | `app/Services/Tracking/JourneyAttribution.php` | ملخص الرحلة |
 | `app/Services/Tracking/JourneyVisitPresenter.php` | صور الزيارات في رحلة الشراء |
 | `app/Services/Tracking/EntryUrlNormalizer.php` | الرابط الأساسي بعد حذف معلمات التتبع |
-| `app/Services/Tracking/MetricsCalculator.php` | أرقام الروابط. صف الزيارات يضيف الزوار والمشترين؛ صف TikTok يبقى على الرابط الخام |
+| `app/Services/Tracking/FirstKnownSourceAttribution.php` | أول مصدر معروف بلا حد زمني للزيارات وروابط التتبع والحملات |
+| `app/Services/Tracking/MetricsCalculator.php` | أرقام الروابط. صف الزيارات يضيف الزوار والمشترين |
+| `app/Services/TikTok/TikTokCampaignReport.php` | جداول الحملات والتحليل والإجمالي |
 | `app/Services/Tracking/VisitAccounting.php` | تفاعل وارتداد وزوار فريدون المشتركة بين الزيارات والمنتجات |
 | `app/Services/Zid/ZidProductPerformance.php` | أرقام أداء المنتجات لسلة وزد |
 | `app/Services/Zid/ProductInsightRules.php` | قواعد بطاقات المنتجات الـ 15 |

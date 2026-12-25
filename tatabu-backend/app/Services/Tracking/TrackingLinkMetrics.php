@@ -14,6 +14,8 @@ class TrackingLinkMetrics
     public function __construct(
         private TrackingLinkMatcher $links,
         private VisitAccounting $accounting,
+        private OrderEligibility $eligibility,
+        private FirstKnownSourceAttribution $attribution,
     ) {}
 
     /**
@@ -118,30 +120,30 @@ class TrackingLinkMetrics
             return $empty;
         }
 
-        $history = $this->historyForIdentities($store, $sessions, $fromAt, $toAt);
-
+        $history = $this->historyForIdentities($store, $sessions);
         $orders = $this->ordersForIdentities($store, $sessions);
 
         $counted = [];
         foreach ($orders as $order) {
-            $windowStart = $order->ordered_at->copy()->subDays(30);
-            $orderIdentity = $this->accounting->orderIdentity($order);
-            $earliest = ($history->get($orderIdentity) ?? collect())
-                ->first(fn (TrackingSession $session) => $session->started_at->betweenIncluded($windowStart, $order->ordered_at));
-
-            if (! $earliest?->tracking_link_id || ! isset($empty[$earliest->tracking_link_id])) {
+            if (! $this->eligibility->isEligiblePurchase($order) || ! $order->ordered_at) {
                 continue;
             }
-            if (! $earliest->started_at->betweenIncluded($fromAt, $toAt)) {
+            $orderIdentity = $this->accounting->orderIdentity($order);
+            $first = $this->attribution->firstTouch($order, ($history->get($orderIdentity) ?? collect())->all());
+
+            if (! $first?->tracking_link_id || ! isset($empty[$first->tracking_link_id])) {
+                continue;
+            }
+            if (! $this->attribution->inPeriod($first, $fromAt, $toAt)) {
                 continue;
             }
             if (isset($counted[$order->id])) {
                 continue;
             }
             $counted[$order->id] = true;
-            $linkId = (int) $earliest->tracking_link_id;
+            $linkId = (int) $first->tracking_link_id;
             $empty[$linkId]['buyers'][(int) $orderIdentity] = true;
-            $empty[$linkId]['sales'] += (float) $order->total;
+            $empty[$linkId]['sales'] += $this->eligibility->netOrderSales($order);
         }
 
         return $empty;
@@ -214,7 +216,7 @@ class TrackingLinkMetrics
     }
 
     /**
-     * Same 30-day rule as the tracking-link table: the earliest session in the window must be this link and inside the report period.
+     * First known source for the identity, with no lookback window. The attributed visit must be this link and inside the report period.
      *
      * @param  Collection<int, TrackingSession>  $periodSessions
      * @return array{orders: int, buyers: int, sales: float}
@@ -227,27 +229,28 @@ class TrackingLinkMetrics
             return $empty;
         }
 
-        $history = $this->historyForIdentities($store, $periodSessions, $fromAt, $toAt);
+        $history = $this->historyForIdentities($store, $periodSessions);
         $orders = $this->ordersForIdentities($store, $periodSessions);
 
         $buyers = [];
         $count = 0;
         $sales = 0.0;
         foreach ($orders as $order) {
-            $windowStart = $order->ordered_at->copy()->subDays(30);
-            $orderIdentity = $this->accounting->orderIdentity($order);
-            $earliest = ($history->get($orderIdentity) ?? collect())
-                ->first(fn (TrackingSession $session) => $session->started_at->betweenIncluded($windowStart, $order->ordered_at));
-
-            if ((int) $earliest?->tracking_link_id !== $linkId) {
+            if (! $this->eligibility->isEligiblePurchase($order) || ! $order->ordered_at) {
                 continue;
             }
-            if (! $earliest->started_at->betweenIncluded($fromAt, $toAt)) {
+            $orderIdentity = $this->accounting->orderIdentity($order);
+            $first = $this->attribution->firstTouch($order, ($history->get($orderIdentity) ?? collect())->all());
+
+            if ((int) $first?->tracking_link_id !== $linkId) {
+                continue;
+            }
+            if (! $this->attribution->inPeriod($first, $fromAt, $toAt)) {
                 continue;
             }
             $count++;
             $buyers[(int) $orderIdentity] = true;
-            $sales += (float) $order->total;
+            $sales += $this->eligibility->netOrderSales($order);
         }
 
         return ['orders' => $count, 'buyers' => count($buyers), 'sales' => round($sales, 2)];
@@ -257,7 +260,7 @@ class TrackingLinkMetrics
      * @param  Collection<int, TrackingSession>  $periodSessions
      * @return Collection<int|string, Collection<int, TrackingSession>>
      */
-    private function historyForIdentities(Store $store, Collection $periodSessions, Carbon $fromAt, Carbon $toAt): Collection
+    private function historyForIdentities(Store $store, Collection $periodSessions): Collection
     {
         $identityIds = $periodSessions->map(fn (TrackingSession $session) => $this->accounting->identity($session))->filter()->unique()->values();
         $visitorIds = $periodSessions->pluck('visitor_id')->unique()->filter()->values();
@@ -274,10 +277,9 @@ class TrackingLinkMetrics
                     });
                 }
             })
-            ->where('started_at', '<=', $toAt->copy()->addDays(30))
-            ->where('started_at', '>=', $fromAt->copy()->subDays(30))
             ->orderBy('started_at')
-            ->get(['id', 'visitor_id', 'identity_id', 'tracking_link_id', 'started_at'])
+            ->orderBy('id')
+            ->get(['id', 'visitor_id', 'identity_id', 'tracking_link_id', 'started_at', 'source_name'])
             ->groupBy(fn (TrackingSession $session) => $this->accounting->identity($session));
     }
 
@@ -303,6 +305,7 @@ class TrackingLinkMetrics
                 }
             })
             ->whereNotNull('ordered_at')
-            ->get(['id', 'visitor_id', 'identity_id', 'platform_customer_id', 'store_id', 'ordered_at', 'total']);
+            ->with('items')
+            ->get();
     }
 }

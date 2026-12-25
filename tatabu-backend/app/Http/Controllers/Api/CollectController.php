@@ -4,13 +4,17 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Store;
+use App\Services\Tracking\ExternalTouchRecorder;
 use App\Services\Tracking\SessionResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class CollectController extends Controller
 {
-    public function __construct(protected SessionResolver $sessionResolver) {}
+    public function __construct(
+        protected SessionResolver $sessionResolver,
+        protected ExternalTouchRecorder $touches,
+    ) {}
 
     public function __invoke(Request $request): JsonResponse
     {
@@ -86,6 +90,7 @@ class CollectController extends Controller
                 $validated['title'] ?? null
             );
             $this->sessionResolver->adoptFirstPageView($session->fresh(), $store, $validated['url'], $referrer);
+            $this->touches->record($store, $session->fresh(), $validated['url'], $now, $referrer);
         }
 
         if ($type === 'event' && $session && ! empty($validated['event_type'])) {
@@ -99,6 +104,7 @@ class CollectController extends Controller
                 $meta,
                 $now
             );
+            $this->touches->record($store, $session->fresh(), $validated['url'], $now, $referrer);
         }
 
         if ($type === 'session_end' && $session) {

@@ -71,7 +71,7 @@ const ar = {
   stageAddToCart: 'أضاف إلى السلة',
   stageCheckout: 'وصل إلى صفحة الدفع',
   stageOrdersSameSession: 'اشترى في نفس الجلسة',
-  stageOrders30Days: 'اشترى خلال 30 يوم',
+  stageOrders30Days: 'اشترى بعد الزيارة الأولى',
 
   engagedRate: 'معدل التفاعل',
   engagedHint: 'ارتفاع هذه النسبة قد يشير إلى أن إعلانك يجذب جمهورًا مهتمًا، وأن محتوى الصفحة يتوافق مع توقعاتهم.',
@@ -153,7 +153,7 @@ const en = {
   stageAddToCart: 'Added to cart',
   stageCheckout: 'Reached checkout',
   stageOrdersSameSession: 'Purchased in the same session',
-  stageOrders30Days: 'Purchased within 30 days',
+  stageOrders30Days: 'Purchased after the first visit',
 
   engagedRate: 'Engagement rate',
   engagedHint: 'A high rate may mean the ad reaches an interested audience and the page matches what they expected.',

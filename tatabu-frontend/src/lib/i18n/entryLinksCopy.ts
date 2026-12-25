@@ -22,7 +22,7 @@ const ar = {
   cardWhatsapp: 'اجمالي الذين ضغطوا زر الواتساب',
   cardCheckout: 'اجمالي الذين وصلوا إلى صفحة الدفع',
   cardOrdersSameSession: 'اجمالي الذين اشتروا في نفس الجلسة',
-  cardOrders30Days: 'اجمالي الذين اشتروا خلال 30 يوم',
+  cardOrders30Days: 'اجمالي الذين اشتروا بعد الزيارة الأولى',
   cardSales: 'إجمالي المبيعات',
 
   // column labels
@@ -42,7 +42,7 @@ const ar = {
   colCheckout: 'وصل إلى صفحة الدفع',
   colLastPurchase: 'آخر شراء',
   colOrdersSameSession: 'اشترى في نفس الجلسة',
-  colOrders30Days: 'اشترى خلال 30 يوم',
+  colOrders30Days: 'اشترى بعد الزيارة الأولى',
   colSales: 'إجمالي المبيعات',
   colSources: 'مصادر الزيارات',
   colReport: 'التقرير',
@@ -133,7 +133,7 @@ const en = {
   cardWhatsapp: 'Total who clicked WhatsApp',
   cardCheckout: 'Total who reached checkout',
   cardOrdersSameSession: 'Total who purchased in the same session',
-  cardOrders30Days: 'Total who purchased within 30 days',
+  cardOrders30Days: 'Total who purchased after the first visit',
   cardSales: 'Total sales',
 
   colEntryPage: 'Entry page',
@@ -152,7 +152,7 @@ const en = {
   colCheckout: 'Reached checkout',
   colLastPurchase: 'Last purchase',
   colOrdersSameSession: 'Purchased in the same session',
-  colOrders30Days: 'Purchased within 30 days',
+  colOrders30Days: 'Purchased after the first visit',
   colSales: 'Total sales',
   colSources: 'Visit sources',
   colReport: 'Report',

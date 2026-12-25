@@ -10,7 +10,7 @@ import { AdminSubscribersPage } from '@/pages/AdminSubscribersPage'
 import { AdminVisitsPage } from '@/pages/AdminVisitsPage'
 import { CampaignReportPage } from '@/pages/CampaignPerformancePage'
 import { ComingSoonPage, PlatformComingSoonPage } from '@/pages/ComingSoonPage'
-import { CustomerJourneyDetailPage, CustomerJourneyPage } from '@/pages/CustomerJourneyPage'
+import { CustomerJourneyDetailPage, CustomerJourneyIdentityPage, CustomerJourneyPage } from '@/pages/CustomerJourneyPage'
 import { EntryLinksPage } from '@/pages/EntryLinksPage'
 import { TrackingLinksPage } from '@/pages/TrackingLinksPage'
 import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage'
@@ -63,12 +63,14 @@ export default function App() {
         }
       >
         <Route path="orders" element={<NeedStoreGate platform="salla"><CustomerJourneyPage /></NeedStoreGate>} />
+        <Route path="orders/identity/:identityId" element={<NeedStoreGate platform="salla"><CustomerJourneyIdentityPage /></NeedStoreGate>} />
         <Route path="orders/:orderId" element={<NeedStoreGate platform="salla"><CustomerJourneyDetailPage /></NeedStoreGate>} />
         <Route path="campaigns" element={<Navigate to="/entry-links" replace />} />
         <Route path="campaigns/report" element={<NeedStoreGate platform="salla"><CampaignReportPage /></NeedStoreGate>} />
         <Route path="entry-links" element={<NeedStoreGate platform="salla"><EntryLinksPage /></NeedStoreGate>} />
         <Route path="tracking-links" element={<NeedStoreGate platform="salla"><TrackingLinksPage /></NeedStoreGate>} />
         <Route path="zid/orders" element={<NeedStoreGate platform="zid"><CustomerJourneyPage /></NeedStoreGate>} />
+        <Route path="zid/orders/identity/:identityId" element={<NeedStoreGate platform="zid"><CustomerJourneyIdentityPage /></NeedStoreGate>} />
         <Route path="zid/orders/:orderId" element={<NeedStoreGate platform="zid"><CustomerJourneyDetailPage /></NeedStoreGate>} />
         <Route path="zid/campaigns" element={<Navigate to="/zid/entry-links" replace />} />
         <Route path="zid/campaigns/report" element={<NeedStoreGate platform="zid"><CampaignReportPage /></NeedStoreGate>} />

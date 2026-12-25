@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Concerns\ResolvesDashboardStore;
 use App\Http\Controllers\Controller;
+use App\Models\Identity;
 use App\Models\Order;
 use App\Models\Product;
 use App\Services\Stores\StoreLogo;
@@ -93,6 +94,24 @@ class DashboardController extends Controller
             'per_page' => $perPage,
             'total' => $total,
         ]);
+    }
+
+    public function identityJourney(Request $request, int $identityId): JsonResponse
+    {
+        $store = $this->resolveStore($request);
+        $identity = Identity::query()
+            ->where('store_id', $store->id)
+            ->whereKey($identityId)
+            ->firstOrFail();
+
+        $order = Order::query()
+            ->where('store_id', $store->id)
+            ->where('identity_id', $identity->id)
+            ->orderByDesc('ordered_at')
+            ->orderByDesc('id')
+            ->firstOrFail();
+
+        return $this->orderJourney($request, $order->id);
     }
 
     public function orderJourney(Request $request, int $orderId): JsonResponse

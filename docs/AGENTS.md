@@ -25,7 +25,7 @@
 - لا بصمة جهاز، ولا دمج زائرين بالتخمين. Customer ID المؤكد يُربط عبر `IdentityResolver` فقط.
 - لا تنسب طلباً من `checkout_reached` وحده. الربط في `OrderSessionLinker` فقط.
 - لا تعِد كتابة `source_name` للجلسات القديمة عند حفظ قاعدة. التصنيف عند الإنشاء.
-- لا تغيّر `isQualifiedVisit` ولا ارتداد صفوف TikTok عند تعديل صفحة الزيارات. تفاعل الزيارات وارتدادها وحقول `unique_visitors` و`buyers` خاصة بصف الرابط الأساسي (D24).
+- لا تغيّر `isQualifiedVisit` عند تعديل صفحة الزيارات. تفاعل الزيارات وارتدادها وحقول `unique_visitors` و`buyers` خاصة بصف الرابط الأساسي (D24). إسناد المبيعات في `FirstKnownSourceAttribution` (D9).
 - لا تضف إنفاق Google أو Meta أو Snapchat كأرقام حقيقية. صفحاتها «قريباً».
 - لا تشغّل `migrate:fresh` أو `db:seed` على قاعدة فيها متاجر حقيقية.
 - لا تضع أسراراً في Git: `.env`، مفاتيح سلة، زد، TikTok، `APP_KEY`، كلمات قواعد البيانات. `.env.example` أسماء فارغة.
@@ -39,10 +39,11 @@
 | مدة الجلسة أو مشاهدة الصفحة | `SessionResolver` والحد المقابل في `tracker.js` (30 دقيقة) |
 | مصدر الزيارة أو نوعها | قاعدة في `traffic_rules` إن كفت، وإلا `TrafficClassifier`؛ رابط التتبع عبر `TrackingLinkMatcher` قبل القواعد |
 | ربط طلب | `OrderSessionLinker` ثم `JourneyAttribution` |
-| رقم في جدول الروابط | `MetricsCalculator` فقط، ثم `docs/METRICS.md` |
+| رقم في جدول الروابط | `MetricsCalculator` و`FirstKnownSourceAttribution`، ثم `docs/METRICS.md` |
+| رقم حملات TikTok | `TikTokCampaignReport` و`TikTokInsightsService` |
 | أداء منتج (سلة أو زد) | `ZidProductPerformance` و`ProductInsightRules` و`OrderEligibility`؛ مزامنة سلة عبر `SallaCatalogSync` و`SallaPerformanceBootstrap`؛ التصنيفات عبر `ProductCategorySync` بمفتاح Category ID |
 | فوترة المدير | `AdminBillingController` والجداول `plans` / `subscriptions` / `payments` |
-| دمج إعلان TikTok برابط | `TikTokUrlMatcher` و`TikTokCampaignMerger` |
+| دمج إعلان TikTok بزيارة | `TikTokAdIdResolver` و`ExternalTouchRecorder` |
 | صفحة لوحة | `src/pages` ومسار في `src/App.tsx` ودالة في `src/lib/api.ts` |
 | عزل المتجر | `ResolvesDashboardStore`. لا استعلام لوحة بلا `store_id` |
 

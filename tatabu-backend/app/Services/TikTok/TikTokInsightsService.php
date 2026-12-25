@@ -3,7 +3,9 @@
 namespace App\Services\TikTok;
 
 use App\Models\TiktokAdInsight;
+use App\Models\TiktokCatalogItem;
 use App\Models\TiktokConnection;
+use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 
@@ -16,6 +18,11 @@ class TikTokInsightsService
 
     /** @var list<list<string>> */
     protected const METRIC_SETS = [
+        [
+            'spend', 'cpm', 'impressions', 'clicks', 'cpc', 'ctr',
+            'web_event_add_to_cart', 'initiate_checkout', 'complete_payment',
+            'total_complete_payment_rate', 'complete_payment_roas', 'cost_per_complete_payment',
+        ],
         [
             'spend', 'cpm', 'impressions', 'clicks', 'cpc', 'ctr',
             'web_event_add_to_cart', 'initiate_checkout', 'complete_payment',
@@ -41,7 +48,20 @@ class TikTokInsightsService
      */
     public function adsForRange(TiktokConnection $connection, string $from, string $to): Collection
     {
-        [$from, $to] = $this->reportWindow($from, $to);
+        $merged = collect();
+        foreach ($this->windows($from, $to) as [$windowFrom, $windowTo]) {
+            $merged = $merged->concat($this->adsForWindow($connection, $windowFrom, $windowTo));
+        }
+
+        return $this->mergeAdRows($merged);
+    }
+
+    /**
+     * @return Collection<int, array<string, mixed>>
+     */
+    protected function adsForWindow(TiktokConnection $connection, string $from, string $to): Collection
+    {
+        [$from, $to] = $this->clampWindow($from, $to);
         $cacheKey = $this->cacheKey($connection, $from, $to);
 
         $fresh = TiktokAdInsight::query()
@@ -65,7 +85,9 @@ class TikTokInsightsService
         $advertiserId = (string) $connection->advertiser_id;
 
         $campaigns = $this->fetchCampaigns($client, $advertiserId);
+        $adgroups = $this->fetchAdgroups($client, $advertiserId);
         $ads = $this->fetchAds($client, $advertiserId);
+        $this->persistCatalog($connection, $advertiserId, $campaigns, $adgroups, $ads);
         $metrics = $this->fetchReport($client, $advertiserId, $from, $to);
 
         $allowedCampaigns = $campaigns
@@ -82,25 +104,9 @@ class TikTokInsightsService
 
             $stat = $metrics[$ad['ad_id']] ?? [];
             $campaign = $allowedCampaigns->get($campaignId, []);
+            $adgroup = $adgroups->get((string) ($ad['adgroup_id'] ?? ''), []);
 
-            $rows[] = [
-                'ad_id' => (string) $ad['ad_id'],
-                'campaign_id' => $campaignId,
-                'campaign_name' => (string) ($campaign['campaign_name'] ?? $stat['campaign_name'] ?? ''),
-                'objective_type' => (string) ($campaign['objective_type'] ?? ''),
-                'landing_page_url' => (string) ($ad['landing_page_url'] ?? ''),
-                'spend' => (float) ($stat['spend'] ?? 0),
-                'cpm' => (float) ($stat['cpm'] ?? 0),
-                'impressions' => (int) ($stat['impressions'] ?? 0),
-                'clicks' => (int) ($stat['clicks'] ?? 0),
-                'cpc' => (float) ($stat['cpc'] ?? 0),
-                'ctr' => (float) ($stat['ctr'] ?? 0),
-                'add_to_cart' => (int) ($stat['add_to_cart'] ?? $stat['web_event_add_to_cart'] ?? 0),
-                'initiate_checkout' => (int) ($stat['initiate_checkout'] ?? 0),
-                'complete_payment' => (int) ($stat['complete_payment'] ?? 0),
-                'complete_payment_roas' => (float) ($stat['complete_payment_roas'] ?? 0),
-                'cost_per_complete_payment' => (float) ($stat['cost_per_complete_payment'] ?? 0),
-            ];
+            $rows[] = $this->rowFrom($ad, $campaign, $adgroup, $stat);
         }
 
         foreach ($metrics as $adId => $stat) {
@@ -114,31 +120,56 @@ class TikTokInsightsService
             }
 
             $campaign = $allowedCampaigns->get($campaignId, []);
-
-            $rows[] = [
+            $rows[] = $this->rowFrom([
                 'ad_id' => (string) $adId,
+                'ad_name' => '',
                 'campaign_id' => $campaignId,
-                'campaign_name' => (string) ($campaign['campaign_name'] ?? $stat['campaign_name'] ?? ''),
-                'objective_type' => (string) ($campaign['objective_type'] ?? ''),
+                'adgroup_id' => (string) ($stat['adgroup_id'] ?? ''),
                 'landing_page_url' => '',
-                'spend' => (float) ($stat['spend'] ?? 0),
-                'cpm' => (float) ($stat['cpm'] ?? 0),
-                'impressions' => (int) ($stat['impressions'] ?? 0),
-                'clicks' => (int) ($stat['clicks'] ?? 0),
-                'cpc' => (float) ($stat['cpc'] ?? 0),
-                'ctr' => (float) ($stat['ctr'] ?? 0),
-                'add_to_cart' => (int) ($stat['add_to_cart'] ?? $stat['web_event_add_to_cart'] ?? 0),
-                'initiate_checkout' => (int) ($stat['initiate_checkout'] ?? 0),
-                'complete_payment' => (int) ($stat['complete_payment'] ?? 0),
-                'complete_payment_roas' => (float) ($stat['complete_payment_roas'] ?? 0),
-                'cost_per_complete_payment' => (float) ($stat['cost_per_complete_payment'] ?? 0),
-            ];
+                'operation_status' => null,
+            ], $campaign, [], $stat);
         }
 
         $this->persist($connection, $advertiserId, $from, $to, $rows);
         Cache::put($cacheKey, true, now()->addMinutes(self::CACHE_MINUTES));
 
         return collect($rows)->values();
+    }
+
+    /**
+     * @param  array<string, mixed>  $ad
+     * @param  array<string, mixed>  $campaign
+     * @param  array<string, mixed>  $adgroup
+     * @param  array<string, mixed>  $stat
+     * @return array<string, mixed>
+     */
+    protected function rowFrom(array $ad, array $campaign, array $adgroup, array $stat): array
+    {
+        return [
+            'ad_id' => (string) $ad['ad_id'],
+            'ad_name' => (string) ($ad['ad_name'] ?? ''),
+            'campaign_id' => (string) ($ad['campaign_id'] ?? ''),
+            'campaign_name' => (string) ($campaign['campaign_name'] ?? $stat['campaign_name'] ?? ''),
+            'adgroup_id' => (string) ($ad['adgroup_id'] ?? $stat['adgroup_id'] ?? ''),
+            'adgroup_name' => (string) ($adgroup['adgroup_name'] ?? ''),
+            'objective_type' => (string) ($campaign['objective_type'] ?? ''),
+            'campaign_status' => $campaign['operation_status'] ?? null,
+            'adgroup_status' => $adgroup['operation_status'] ?? null,
+            'ad_status' => $ad['operation_status'] ?? null,
+            'landing_page_url' => (string) ($ad['landing_page_url'] ?? ''),
+            'spend' => $this->metricFloat($stat, 'spend'),
+            'cpm' => $this->metricFloat($stat, 'cpm'),
+            'impressions' => $this->metricInt($stat, 'impressions'),
+            'clicks' => $this->metricInt($stat, 'clicks'),
+            'cpc' => $this->metricFloat($stat, 'cpc'),
+            'ctr' => $this->metricFloat($stat, 'ctr'),
+            'add_to_cart' => $this->metricInt($stat, 'add_to_cart') ?? $this->metricInt($stat, 'web_event_add_to_cart'),
+            'initiate_checkout' => $this->metricInt($stat, 'initiate_checkout'),
+            'complete_payment' => $this->metricInt($stat, 'complete_payment'),
+            'purchase_value' => $this->metricFloat($stat, 'total_complete_payment_rate'),
+            'complete_payment_roas' => $this->metricFloat($stat, 'complete_payment_roas'),
+            'cost_per_complete_payment' => $this->metricFloat($stat, 'cost_per_complete_payment'),
+        ];
     }
 
     /**
@@ -159,18 +190,41 @@ class TikTokInsightsService
             'campaign_id' => (string) ($item['campaign_id'] ?? ''),
             'campaign_name' => (string) ($item['campaign_name'] ?? ''),
             'objective_type' => (string) ($item['objective_type'] ?? ''),
+            'operation_status' => $item['operation_status'] ?? null,
         ])->filter(fn (array $item) => $item['campaign_id'] !== '')->keyBy('campaign_id');
     }
 
     /**
-     * @return list<array{ad_id: string, campaign_id: string, landing_page_url: string}>
+     * @return Collection<string, array<string, mixed>>
+     */
+    protected function fetchAdgroups(TikTokClient $client, string $advertiserId): Collection
+    {
+        try {
+            $list = $this->paginate($client, 'adgroup/get/', [
+                'advertiser_id' => $advertiserId,
+                'fields' => json_encode(['adgroup_id', 'adgroup_name', 'campaign_id', 'operation_status']),
+            ]);
+        } catch (TikTokApiException) {
+            return collect();
+        }
+
+        return collect($list)->map(fn (array $item) => [
+            'adgroup_id' => (string) ($item['adgroup_id'] ?? ''),
+            'adgroup_name' => (string) ($item['adgroup_name'] ?? ''),
+            'campaign_id' => (string) ($item['campaign_id'] ?? ''),
+            'operation_status' => $item['operation_status'] ?? null,
+        ])->filter(fn (array $item) => $item['adgroup_id'] !== '')->keyBy('adgroup_id');
+    }
+
+    /**
+     * @return list<array<string, mixed>>
      */
     protected function fetchAds(TikTokClient $client, string $advertiserId): array
     {
         try {
             $list = $this->paginate($client, 'ad/get/', [
                 'advertiser_id' => $advertiserId,
-                'fields' => json_encode(['ad_id', 'ad_name', 'campaign_id', 'landing_page_url', 'operation_status']),
+                'fields' => json_encode(['ad_id', 'ad_name', 'campaign_id', 'adgroup_id', 'landing_page_url', 'operation_status']),
             ]);
         } catch (TikTokApiException) {
             return [];
@@ -185,12 +239,71 @@ class TikTokInsightsService
 
             $ads[] = [
                 'ad_id' => $adId,
+                'ad_name' => (string) ($item['ad_name'] ?? ''),
                 'campaign_id' => (string) ($item['campaign_id'] ?? ''),
+                'adgroup_id' => (string) ($item['adgroup_id'] ?? ''),
                 'landing_page_url' => (string) ($item['landing_page_url'] ?? ''),
+                'operation_status' => $item['operation_status'] ?? null,
             ];
         }
 
         return $ads;
+    }
+
+    /**
+     * @param  Collection<string, array<string, mixed>>  $campaigns
+     * @param  Collection<string, array<string, mixed>>  $adgroups
+     * @param  list<array<string, mixed>>  $ads
+     */
+    protected function persistCatalog(
+        TiktokConnection $connection,
+        string $advertiserId,
+        Collection $campaigns,
+        Collection $adgroups,
+        array $ads
+    ): void {
+        TiktokCatalogItem::query()
+            ->where('tiktok_connection_id', $connection->id)
+            ->where('advertiser_id', $advertiserId)
+            ->delete();
+
+        foreach ($campaigns as $campaign) {
+            TiktokCatalogItem::query()->create([
+                'tiktok_connection_id' => $connection->id,
+                'advertiser_id' => $advertiserId,
+                'level' => 'campaign',
+                'external_id' => $campaign['campaign_id'],
+                'campaign_id' => $campaign['campaign_id'],
+                'name' => $campaign['campaign_name'] ?: null,
+                'operation_status' => $campaign['operation_status'],
+            ]);
+        }
+
+        foreach ($adgroups as $adgroup) {
+            TiktokCatalogItem::query()->create([
+                'tiktok_connection_id' => $connection->id,
+                'advertiser_id' => $advertiserId,
+                'level' => 'adgroup',
+                'external_id' => $adgroup['adgroup_id'],
+                'parent_id' => $adgroup['campaign_id'] ?: null,
+                'campaign_id' => $adgroup['campaign_id'] ?: null,
+                'name' => $adgroup['adgroup_name'] ?: null,
+                'operation_status' => $adgroup['operation_status'],
+            ]);
+        }
+
+        foreach ($ads as $ad) {
+            TiktokCatalogItem::query()->create([
+                'tiktok_connection_id' => $connection->id,
+                'advertiser_id' => $advertiserId,
+                'level' => 'ad',
+                'external_id' => $ad['ad_id'],
+                'parent_id' => $ad['adgroup_id'] ?: null,
+                'campaign_id' => $ad['campaign_id'] ?: null,
+                'name' => $ad['ad_name'] ?: null,
+                'operation_status' => $ad['operation_status'],
+            ]);
+        }
     }
 
     /**
@@ -249,6 +362,7 @@ class TikTokInsightsService
             $keyed[$adId] = array_merge($stats, [
                 'campaign_id' => (string) ($dimensions['campaign_id'] ?? $stats['campaign_id'] ?? ''),
                 'campaign_name' => (string) ($dimensions['campaign_name'] ?? $stats['campaign_name'] ?? ''),
+                'adgroup_id' => (string) ($dimensions['adgroup_id'] ?? $stats['adgroup_id'] ?? ''),
             ]);
         }
 
@@ -303,9 +417,15 @@ class TikTokInsightsService
                 'report_from' => $from,
                 'report_to' => $to,
                 'ad_id' => $row['ad_id'],
+                'ad_name' => $row['ad_name'] ?: null,
                 'campaign_id' => $row['campaign_id'] ?: null,
                 'campaign_name' => $row['campaign_name'] ?: null,
+                'adgroup_id' => $row['adgroup_id'] ?: null,
+                'adgroup_name' => $row['adgroup_name'] ?: null,
                 'objective_type' => $row['objective_type'] ?: null,
+                'campaign_status' => $row['campaign_status'],
+                'adgroup_status' => $row['adgroup_status'],
+                'ad_status' => $row['ad_status'],
                 'landing_page_url' => $row['landing_page_url'] ?: null,
                 'spend' => $row['spend'],
                 'cpm' => $row['cpm'],
@@ -316,6 +436,7 @@ class TikTokInsightsService
                 'add_to_cart' => $row['add_to_cart'],
                 'initiate_checkout' => $row['initiate_checkout'],
                 'complete_payment' => $row['complete_payment'],
+                'purchase_value' => $row['purchase_value'],
                 'complete_payment_roas' => $row['complete_payment_roas'],
                 'cost_per_complete_payment' => $row['cost_per_complete_payment'],
                 'fetched_at' => $now,
@@ -324,11 +445,38 @@ class TikTokInsightsService
     }
 
     /**
-     * TikTok rejects a start date before 2012-01-01 and a span longer than 365 days.
-     *
+     * @return list<array{0: string, 1: string}>
+     */
+    protected function windows(string $from, string $to): array
+    {
+        $start = Carbon::parse($from)->startOfDay();
+        $end = Carbon::parse($to)->startOfDay();
+        $earliest = Carbon::parse('2012-01-01');
+        if ($start->lt($earliest)) {
+            $start = $earliest->copy();
+        }
+        if ($end->lt($start)) {
+            $end = $start->copy();
+        }
+
+        $windows = [];
+        $cursor = $start->copy();
+        while ($cursor->lte($end)) {
+            $windowEnd = $cursor->copy()->addDays(364);
+            if ($windowEnd->gt($end)) {
+                $windowEnd = $end->copy();
+            }
+            $windows[] = [$cursor->toDateString(), $windowEnd->toDateString()];
+            $cursor = $windowEnd->copy()->addDay();
+        }
+
+        return $windows === [] ? [[$start->toDateString(), $end->toDateString()]] : $windows;
+    }
+
+    /**
      * @return array{0: string, 1: string}
      */
-    protected function reportWindow(string $from, string $to): array
+    protected function clampWindow(string $from, string $to): array
     {
         $start = strtotime($from) ?: strtotime('2012-01-01');
         $end = strtotime($to) ?: time();
@@ -345,6 +493,68 @@ class TikTokInsightsService
         }
 
         return [date('Y-m-d', $start), date('Y-m-d', $end)];
+    }
+
+    /**
+     * @param  Collection<int, array<string, mixed>>  $rows
+     * @return Collection<int, array<string, mixed>>
+     */
+    protected function mergeAdRows(Collection $rows): Collection
+    {
+        return $rows->groupBy('ad_id')->map(function (Collection $group) {
+            $first = $group->first();
+            $spend = $this->sumNullable($group, 'spend');
+            $impressions = $this->sumNullable($group, 'impressions');
+            $clicks = $this->sumNullable($group, 'clicks');
+            $purchases = $this->sumNullable($group, 'complete_payment');
+            $purchaseValue = $this->sumNullable($group, 'purchase_value');
+
+            $first['spend'] = $spend;
+            $first['impressions'] = $impressions;
+            $first['clicks'] = $clicks;
+            $first['add_to_cart'] = $this->sumNullable($group, 'add_to_cart');
+            $first['initiate_checkout'] = $this->sumNullable($group, 'initiate_checkout');
+            $first['complete_payment'] = $purchases;
+            $first['purchase_value'] = $purchaseValue;
+            $first['cpm'] = ($spend !== null && $impressions) ? ($spend / $impressions) * 1000 : null;
+            $first['cpc'] = ($spend !== null && $clicks) ? $spend / $clicks : null;
+            $first['ctr'] = ($clicks !== null && $impressions) ? ($clicks / $impressions) * 100 : null;
+            $first['complete_payment_roas'] = ($purchaseValue !== null && $spend) ? $purchaseValue / $spend : null;
+            $first['cost_per_complete_payment'] = ($spend !== null && $purchases) ? $spend / $purchases : null;
+
+            return $first;
+        })->values();
+    }
+
+    /**
+     * @param  Collection<int, array<string, mixed>>  $group
+     */
+    protected function sumNullable(Collection $group, string $key): int|float|null
+    {
+        $values = $group->pluck($key)->filter(fn ($value) => $value !== null);
+        if ($values->isEmpty()) {
+            return null;
+        }
+
+        return $values->sum();
+    }
+
+    protected function metricFloat(array $stat, string $key): ?float
+    {
+        if (! array_key_exists($key, $stat) || $stat[$key] === '' || $stat[$key] === null) {
+            return null;
+        }
+
+        return (float) $stat[$key];
+    }
+
+    protected function metricInt(array $stat, string $key): ?int
+    {
+        if (! array_key_exists($key, $stat) || $stat[$key] === '' || $stat[$key] === null) {
+            return null;
+        }
+
+        return (int) $stat[$key];
     }
 
     protected function cacheKey(TiktokConnection $connection, string $from, string $to): string
@@ -365,21 +575,28 @@ class TikTokInsightsService
     {
         return [
             'ad_id' => $row->ad_id,
+            'ad_name' => (string) $row->ad_name,
             'campaign_id' => (string) $row->campaign_id,
             'campaign_name' => (string) $row->campaign_name,
+            'adgroup_id' => (string) $row->adgroup_id,
+            'adgroup_name' => (string) $row->adgroup_name,
             'objective_type' => (string) $row->objective_type,
+            'campaign_status' => $row->campaign_status,
+            'adgroup_status' => $row->adgroup_status,
+            'ad_status' => $row->ad_status,
             'landing_page_url' => (string) $row->landing_page_url,
-            'spend' => (float) $row->spend,
-            'cpm' => (float) $row->cpm,
-            'impressions' => (int) $row->impressions,
-            'clicks' => (int) $row->clicks,
-            'cpc' => (float) $row->cpc,
-            'ctr' => (float) $row->ctr,
-            'add_to_cart' => (int) $row->add_to_cart,
-            'initiate_checkout' => (int) $row->initiate_checkout,
-            'complete_payment' => (int) $row->complete_payment,
-            'complete_payment_roas' => (float) $row->complete_payment_roas,
-            'cost_per_complete_payment' => (float) $row->cost_per_complete_payment,
+            'spend' => $row->spend !== null ? (float) $row->spend : null,
+            'cpm' => $row->cpm !== null ? (float) $row->cpm : null,
+            'impressions' => $row->impressions !== null ? (int) $row->impressions : null,
+            'clicks' => $row->clicks !== null ? (int) $row->clicks : null,
+            'cpc' => $row->cpc !== null ? (float) $row->cpc : null,
+            'ctr' => $row->ctr !== null ? (float) $row->ctr : null,
+            'add_to_cart' => $row->add_to_cart !== null ? (int) $row->add_to_cart : null,
+            'initiate_checkout' => $row->initiate_checkout !== null ? (int) $row->initiate_checkout : null,
+            'complete_payment' => $row->complete_payment !== null ? (int) $row->complete_payment : null,
+            'purchase_value' => $row->purchase_value !== null ? (float) $row->purchase_value : null,
+            'complete_payment_roas' => $row->complete_payment_roas !== null ? (float) $row->complete_payment_roas : null,
+            'cost_per_complete_payment' => $row->cost_per_complete_payment !== null ? (float) $row->cost_per_complete_payment : null,
         ];
     }
 }

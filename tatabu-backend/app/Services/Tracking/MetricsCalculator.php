@@ -20,6 +20,7 @@ class MetricsCalculator
         protected VisitAccounting $accounting,
         protected OrderEligibility $eligibility,
         protected StoreLogo $storeLogo,
+        protected FirstKnownSourceAttribution $attribution,
     ) {}
 
     public function campaignMetrics(
@@ -467,7 +468,6 @@ class MetricsCalculator
         $orders = $this->ordersForCounting($storeId, $periodSessions)
             ->with('items')
             ->whereNotNull('ordered_at')
-            ->whereBetween('ordered_at', [$fromAt, $toAt->copy()->addDays(30)])
             ->get();
 
         $history = $this->sessionsForCounting($storeId, $periodSessions)
@@ -490,26 +490,8 @@ class MetricsCalculator
             }
 
             $identity = $this->orderCountingId($order);
-            $windowStart = $order->ordered_at->copy()->subDays(30);
-            $candidates = [];
-            foreach ($sessionsByIdentity[$identity] ?? [] as $session) {
-                if (! $session->started_at) {
-                    continue;
-                }
-                $started = Carbon::parse($session->started_at);
-                if ($started->lt($windowStart) || $started->gt($order->ordered_at)) {
-                    continue;
-                }
-                $candidates[] = $session;
-            }
-            if ($candidates === []) {
-                continue;
-            }
-
-            $known = array_values(array_filter($candidates, fn (TrackingSession $session) => $this->hasKnownSource($session)));
-            $attributed = $known[0] ?? $candidates[0];
-            $started = Carbon::parse($attributed->started_at);
-            if ($started->lt($fromAt) || $started->gt($toAt)) {
+            $attributed = $this->attribution->firstTouch($order, $sessionsByIdentity[$identity] ?? []);
+            if (! $attributed || ! $this->attribution->inPeriod($attributed, $fromAt, $toAt)) {
                 continue;
             }
 
@@ -933,7 +915,7 @@ class MetricsCalculator
             ->whereIn('tracking_session_id', $sessionIds)
             ->count();
 
-        $orders30Days = $this->ordersWithin30DaysOfFirstVisit($storeId, $entryUrl, $sessions);
+        $orders30Days = $this->ordersAttributedToFirstVisit($storeId, $entryUrl, $sessions);
 
         $lastVisit = $sessions->max('started_at');
         $lcpP75 = $this->lcpP75Seconds($sessions);
@@ -979,39 +961,36 @@ class MetricsCalculator
         return $this->accounting->visibleDurationSeconds($session);
     }
 
-    protected function ordersWithin30DaysOfFirstVisit(int $storeId, string $entryUrl, Collection $periodSessions): int
+    protected function ordersAttributedToFirstVisit(int $storeId, string $entryUrl, Collection $periodSessions): int
     {
-        $visitorIds = $this->countingIds($periodSessions);
-
-        if ($visitorIds->isEmpty()) {
+        if ($this->countingIds($periodSessions)->isEmpty()) {
             return 0;
         }
 
-        $firstVisits = [];
         $history = $this->sessionsForCounting($storeId, $periodSessions)
-            ->where('entry_url', $entryUrl)
             ->orderBy('started_at')
-            ->get(['id', 'visitor_id', 'identity_id', 'started_at']);
+            ->orderBy('id')
+            ->get(['id', 'visitor_id', 'identity_id', 'entry_url', 'started_at', 'source_name']);
+
+        $sessionsByIdentity = [];
         foreach ($history as $session) {
-            $key = $this->countingId($session);
-            if ($key && ! isset($firstVisits[$key])) {
-                $firstVisits[$key] = $session;
+            $identity = $this->countingId($session);
+            if ($identity) {
+                $sessionsByIdentity[$identity][] = $session;
             }
         }
 
         return $this->ordersForCounting($storeId, $periodSessions)
-            ->where('first_entry_url', $entryUrl)
+            ->with('items')
             ->whereNotNull('ordered_at')
-            ->get(['id', 'visitor_id', 'identity_id', 'platform_customer_id', 'store_id', 'ordered_at'])
-            ->filter(function (Order $order) use ($firstVisits) {
-                $first = $firstVisits[$this->orderCountingId($order)] ?? null;
-                if (! $first?->started_at) {
+            ->get()
+            ->filter(function (Order $order) use ($sessionsByIdentity, $entryUrl) {
+                if (! $this->eligibility->isEligiblePurchase($order)) {
                     return false;
                 }
+                $first = $this->attribution->firstTouch($order, $sessionsByIdentity[$this->orderCountingId($order)] ?? []);
 
-                $start = Carbon::parse($first->started_at);
-
-                return $order->ordered_at->betweenIncluded($start, $start->copy()->addDays(30));
+                return $first && $first->entry_url === $entryUrl;
             })
             ->count();
     }
@@ -1397,11 +1376,6 @@ class MetricsCalculator
         }
 
         return false;
-    }
-
-    protected function hasKnownSource(TrackingSession $session): bool
-    {
-        return trim((string) $session->source_name) !== '';
     }
 
     protected function purchasedInSession(Order $order, TrackingSession $session): bool

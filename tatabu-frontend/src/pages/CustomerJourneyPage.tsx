@@ -234,6 +234,41 @@ export function CustomerJourneyPage() {
   )
 }
 
+export function CustomerJourneyIdentityPage() {
+  const { lang } = usePublicLang()
+  const t = getJourneyCopy(lang)
+  const { identityId } = useParams()
+  const navigate = useNavigate()
+  const id = Number(identityId)
+
+  const listPath = `${analyticsPrefix()}/orders`
+  const storeId = getSelectedStoreId()
+  const journeyQuery = useQuery({
+    queryKey: ['journey-identity', storeId, id],
+    queryFn: () => api.identityJourney(id),
+    enabled: Number.isFinite(id) && id > 0,
+  })
+
+  if (!Number.isFinite(id) || id <= 0) {
+    return <Navigate to={listPath} replace />
+  }
+
+  return (
+    <JourneyDetail
+      t={t}
+      lang={lang}
+      isLoading={journeyQuery.isLoading}
+      isError={journeyQuery.isError}
+      error={journeyQuery.error}
+      order={journeyQuery.data?.order}
+      purchases={journeyQuery.data?.orders ?? []}
+      sessions={journeyQuery.data?.sessions ?? []}
+      storeLogo={journeyQuery.data?.store_logo_url}
+      onBack={() => navigate(listPath)}
+    />
+  )
+}
+
 export function CustomerJourneyDetailPage() {
   const { lang } = usePublicLang()
   const t = getJourneyCopy(lang)

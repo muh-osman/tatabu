@@ -126,6 +126,10 @@ const tiktokConnectAr = {
   connectAccount: 'ربط حساب TikTok',
   redirecting: 'جاري التحويل...',
   connectFailed: 'تعذّر بدء الربط',
+  trackingTemplates: 'معلمات رابط TikTok',
+  smartTemplate: 'Smart+',
+  copyTemplate: 'نسخ',
+  copiedTemplate: 'تم النسخ',
 } as const satisfies Dict
 
 const tiktokConnectEn = {
@@ -147,6 +151,10 @@ const tiktokConnectEn = {
   connectAccount: 'Connect TikTok account',
   redirecting: 'Redirecting...',
   connectFailed: 'Could not start the connection',
+  trackingTemplates: 'TikTok URL parameters',
+  smartTemplate: 'Smart+',
+  copyTemplate: 'Copy',
+  copiedTemplate: 'Copied',
 } as const satisfies Dict
 
 export type SallaConnectCopy = Record<keyof typeof sallaEn, string>

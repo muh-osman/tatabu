@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Label, Select } from '@/components/ui/input'
 import { TikTokLogo } from '@/components/integrations/IntegrationLogos'
-import { getTikTokConnectCopy } from '@/lib/i18n/connectCopy'
+import { getTikTokConnectCopy, type TikTokConnectCopy } from '@/lib/i18n/connectCopy'
+import { useState } from 'react'
 import { usePublicLang } from '@/lib/publicLang'
 
 export function TikTokConnectPage() {
@@ -129,6 +130,8 @@ export function TikTokConnectPage() {
               </div>
             )}
 
+            <TrackingTemplates t={t} />
+
             <div className="flex flex-wrap gap-2">
               <Button asChild>
                 <Link to="/tiktok/campaigns">{t.campaignPerformance}</Link>
@@ -170,6 +173,33 @@ export function TikTokConnectPage() {
           </CardContent>
         </Card>
       )}
+    </div>
+  )
+}
+
+const STANDARD_TEMPLATE = 'utm_source=tiktok&utm_medium=paid&utm_id=__CAMPAIGN_ID__&tatabu_group=__AID__&tatabu_creative=__CID__'
+const SMART_TEMPLATE = 'utm_source=tiktok&utm_medium=paid&utm_id=__CAMPAIGN_ID__&tatabu_group=__AID__&tatabu_ad=__ADID_V2__&tatabu_creative=__CID__'
+
+function TrackingTemplates({ t }: { t: TikTokConnectCopy }) {
+  const [copied, setCopied] = useState<string | null>(null)
+
+  async function copy(value: string) {
+    await navigator.clipboard.writeText(value)
+    setCopied(value)
+  }
+
+  return (
+    <div className="space-y-3 rounded-md border p-3">
+      <p className="font-semibold">{t.trackingTemplates}</p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <code dir="ltr" className="block flex-1 overflow-wrap-anywhere rounded bg-[var(--color-muted)] p-2 text-xs">{STANDARD_TEMPLATE}</code>
+        <Button variant="outline" size="sm" onClick={() => void copy(STANDARD_TEMPLATE)}>{copied === STANDARD_TEMPLATE ? t.copiedTemplate : t.copyTemplate}</Button>
+      </div>
+      <p className="font-semibold">{t.smartTemplate}</p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <code dir="ltr" className="block flex-1 overflow-wrap-anywhere rounded bg-[var(--color-muted)] p-2 text-xs">{SMART_TEMPLATE}</code>
+        <Button variant="outline" size="sm" onClick={() => void copy(SMART_TEMPLATE)}>{copied === SMART_TEMPLATE ? t.copiedTemplate : t.copyTemplate}</Button>
+      </div>
     </div>
   )
 }
