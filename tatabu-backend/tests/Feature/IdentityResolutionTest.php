@@ -34,8 +34,8 @@ class IdentityResolutionTest extends TestCase
         $this->assertNull($session->customer_id);
         $this->assertNull($visitor->last_customer_id);
 
-        $from = now()->subDay()->toDateString();
-        $to = now()->toDateString();
+        $from = now('Asia/Riyadh')->subDay()->toDateString();
+        $to = now('Asia/Riyadh')->toDateString();
         $this->getJson("/api/entry-links?from={$from}&to={$to}")
             ->assertOk()
             ->assertJsonPath('summary.total_unique_visitors', 1);
@@ -57,8 +57,8 @@ class IdentityResolutionTest extends TestCase
         $this->assertTrue($sessions->every(fn (TrackingSession $session) => (int) $session->identity_id === (int) $visitor->identity_id));
         $this->assertSame('https://shop.test/products/car?utm_source=google', $sessions->first()->entry_url);
 
-        $from = now()->subDay()->toDateString();
-        $to = now()->toDateString();
+        $from = now('Asia/Riyadh')->subDay()->toDateString();
+        $to = now('Asia/Riyadh')->toDateString();
         $this->getJson("/api/entry-links?from={$from}&to={$to}")
             ->assertOk()
             ->assertJsonPath('summary.total_unique_visitors', 1)
@@ -80,8 +80,8 @@ class IdentityResolutionTest extends TestCase
         $laptopVisitor = Visitor::query()->where('visitor_id', $laptop)->firstOrFail();
         $this->assertSame($phoneVisitor->identity_id, $laptopVisitor->identity_id);
 
-        $from = now()->subDays(7)->toDateString();
-        $to = now()->toDateString();
+        $from = now('Asia/Riyadh')->subDays(7)->toDateString();
+        $to = now('Asia/Riyadh')->toDateString();
         $this->getJson("/api/entry-links?from={$from}&to={$to}")
             ->assertOk()
             ->assertJsonPath('summary.total_unique_visitors', 1);
@@ -176,8 +176,8 @@ class IdentityResolutionTest extends TestCase
         $this->assertSame('11', $sessions->first()->customer_id);
         $this->assertSame('22', $sessions->last()->customer_id);
 
-        $from = now()->subDay()->toDateString();
-        $to = now()->toDateString();
+        $from = now('Asia/Riyadh')->subDay()->toDateString();
+        $to = now('Asia/Riyadh')->toDateString();
         $this->getJson("/api/entry-links?from={$from}&to={$to}")
             ->assertOk()
             ->assertJsonPath('summary.total_unique_visitors', 2);

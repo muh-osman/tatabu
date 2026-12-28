@@ -62,7 +62,9 @@ class CampaignAttributionTest extends TestCase
         $row = collect($this->getJson("/api/tiktok/campaigns?from={$from}&to={$to}&status=all")->json('data'))->firstWhere('id', 'c1');
         $this->assertEquals(0, $row['sales']);
 
-        $car = collect($this->getJson("/api/entry-links?from={$from}&to={$to}&per_page=10")->json('data'))
+        $visitFrom = now('Asia/Riyadh')->subDays(7)->toDateString();
+        $visitTo = now('Asia/Riyadh')->toDateString();
+        $car = collect($this->getJson("/api/entry-links?from={$visitFrom}&to={$visitTo}&per_page=10")->json('data'))
             ->firstWhere('entry_url', 'https://shop.test/p');
         $this->assertEquals(200, $car['sales']);
         $this->assertNotNull($google);
@@ -76,8 +78,8 @@ class CampaignAttributionTest extends TestCase
         $ad = $this->sessionFor($store, $visitor, 'https://shop.test/p?utm_source=tiktok', now()->subDays(2), 'TikTok');
         $this->order($store, $ad, 150, now()->subDay());
 
-        $from = now()->subDays(7)->toDateString();
-        $to = now()->toDateString();
+        $from = now('Asia/Riyadh')->subDays(7)->toDateString();
+        $to = now('Asia/Riyadh')->toDateString();
         $row = collect($this->getJson("/api/entry-links?from={$from}&to={$to}&per_page=10")->json('data'))
             ->firstWhere('entry_url', 'https://shop.test/p');
         $this->assertEquals(150, $row['sales']);
@@ -242,8 +244,8 @@ class CampaignAttributionTest extends TestCase
         $refunded = $this->order($store, $session, 300, now());
         $refunded->forceFill(['status' => 'refunded'])->save();
 
-        $from = now()->subDays(2)->toDateString();
-        $to = now()->toDateString();
+        $from = now('Asia/Riyadh')->subDays(2)->toDateString();
+        $to = now('Asia/Riyadh')->toDateString();
         $row = collect($this->getJson("/api/entry-links?from={$from}&to={$to}&per_page=10")->json('data'))
             ->firstWhere('entry_url', 'https://shop.test/products/car');
 

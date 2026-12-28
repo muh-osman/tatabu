@@ -51,6 +51,8 @@ const ar = {
   loadingReport: 'جاري تحميل التقرير...',
   reportLoadFailed: 'تعذّر تحميل التقرير',
   reportEmpty: 'لا توجد جلسات بدأت من هذا الرابط في الفترة المحددة.',
+  reportLinkEmpty: 'لا توجد بيانات لهذا الرابط في الفترة المحددة.',
+  reportFunnelMissing: 'تعذّر تحميل قمع التحويل.',
 
   searchPlaceholder: 'ابحث عن رابط صفحة الهبوط أو اختر من الروابط السابقة',
   previousLinks: 'الروابط المستخدمة سابقاً',
@@ -64,14 +66,14 @@ const ar = {
   badgeTopConversion: 'أعلى تحويل',
   showMore: 'عرض المزيد',
 
-  stageVisits: 'إجمالي الزيارات',
+  stageVisits: 'الزوار الفريدون',
   stageStayed10s: 'جلس أكثر من 10 ثوانٍ',
   stageScroll50: 'نزل 50% من الصفحة',
   stageWhatsapp: 'ضغط زر الواتساب',
   stageAddToCart: 'أضاف إلى السلة',
   stageCheckout: 'وصل إلى صفحة الدفع',
   stageOrdersSameSession: 'اشترى في نفس الجلسة',
-  stageOrders30Days: 'اشترى بعد الزيارة الأولى',
+  stageOrders30Days: 'اشترى لاحقًا',
 
   engagedRate: 'معدل التفاعل',
   engagedHint: 'ارتفاع هذه النسبة قد يشير إلى أن إعلانك يجذب جمهورًا مهتمًا، وأن محتوى الصفحة يتوافق مع توقعاتهم.',
@@ -133,6 +135,8 @@ const en = {
   loadingReport: 'Loading report...',
   reportLoadFailed: 'Could not load the report',
   reportEmpty: 'No sessions started from this link in the selected period.',
+  reportLinkEmpty: 'No data for this link in the selected period.',
+  reportFunnelMissing: 'Could not load the conversion funnel.',
 
   searchPlaceholder: 'Search for a landing page URL or pick from previous links',
   previousLinks: 'Previously used links',
@@ -146,14 +150,14 @@ const en = {
   badgeTopConversion: 'Top conversion',
   showMore: 'Show more',
 
-  stageVisits: 'Total visits',
+  stageVisits: 'Unique visitors',
   stageStayed10s: 'Stayed over 10 seconds',
   stageScroll50: 'Scrolled 50% of the page',
   stageWhatsapp: 'Clicked WhatsApp button',
   stageAddToCart: 'Added to cart',
   stageCheckout: 'Reached checkout',
   stageOrdersSameSession: 'Purchased in the same session',
-  stageOrders30Days: 'Purchased after the first visit',
+  stageOrders30Days: 'Purchased later',
 
   engagedRate: 'Engagement rate',
   engagedHint: 'A high rate may mean the ad reaches an interested audience and the page matches what they expected.',

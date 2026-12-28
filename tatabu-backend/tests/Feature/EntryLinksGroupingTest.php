@@ -24,8 +24,8 @@ class EntryLinksGroupingTest extends TestCase
         [$store] = $this->actingStore();
         TrafficSource::query()->where('name', 'Google')->update(['logo' => 'https://cdn.test/google.png']);
 
-        $from = now()->subDays(7)->toDateString();
-        $to = now()->toDateString();
+        $from = now('Asia/Riyadh')->subDays(7)->toDateString();
+        $to = now('Asia/Riyadh')->toDateString();
         $tiktok = $this->makeSession($store, 'https://shop.test/products/car?utm_source=tiktok&ttclid=abc', 'TikTok', 'ad');
         $google = $this->makeSession($store, 'https://shop.test/products/car?gclid=xyz', 'Google', 'ad');
         $this->makeSession($store, 'https://shop.test/products/car?color=red&utm_medium=cpc', 'Google', 'ad');
@@ -120,8 +120,8 @@ class EntryLinksGroupingTest extends TestCase
     public function test_visit_page_uses_unique_buyers_and_broader_engagement(): void
     {
         [$store] = $this->actingStore();
-        $from = now()->subDays(7)->toDateString();
-        $to = now()->toDateString();
+        $from = now('Asia/Riyadh')->subDays(7)->toDateString();
+        $to = now('Asia/Riyadh')->toDateString();
         $visitor = Visitor::factory()->create(['store_id' => $store->id]);
 
         $home = $this->sessionFor($store, $visitor, 'https://shop.test/pages/home', 'Google', 'organic', now()->subDays(2));
@@ -172,8 +172,8 @@ class EntryLinksGroupingTest extends TestCase
     public function test_entry_links_match_product_photo_and_name_search(): void
     {
         [$store] = $this->actingStore();
-        $from = now()->subDays(7)->toDateString();
-        $to = now()->toDateString();
+        $from = now('Asia/Riyadh')->subDays(7)->toDateString();
+        $to = now('Asia/Riyadh')->toDateString();
         $this->makeSession($store, 'https://shop.test/ar/products/car', 'Google', 'ad');
         $this->makeSession($store, 'https://shop.test/', 'Google', 'organic');
 
@@ -212,8 +212,8 @@ class EntryLinksGroupingTest extends TestCase
     public function test_visit_cards_and_columns_follow_excel_unique_counts(): void
     {
         [$store] = $this->actingStore();
-        $from = now()->subDays(7)->toDateString();
-        $to = now()->toDateString();
+        $from = now('Asia/Riyadh')->subDays(7)->toDateString();
+        $to = now('Asia/Riyadh')->toDateString();
         $visitor = Visitor::factory()->create(['store_id' => $store->id]);
 
         $first = $this->sessionFor($store, $visitor, 'https://shop.test/products/car', 'Google', 'ad', now()->subDays(3));
@@ -287,15 +287,15 @@ class EntryLinksGroupingTest extends TestCase
         $recent = $this->sessionFor($store, $visitor, 'https://shop.test/products/car', 'Google', 'organic', now()->subDays(2));
         $this->order($store, $recent, 90);
 
-        $recentFrom = now()->subDays(7)->toDateString();
-        $to = now()->toDateString();
+        $recentFrom = now('Asia/Riyadh')->subDays(7)->toDateString();
+        $to = now('Asia/Riyadh')->toDateString();
         $recentCar = collect($this->getJson("/api/entry-links?from={$recentFrom}&to={$to}&per_page=10")->json('data'))
             ->firstWhere('entry_url', 'https://shop.test/products/car');
 
         $this->assertSame(0, $recentCar['buyers'] ?? 0);
         $this->assertSame(0, $recentCar['orders'] ?? 0);
 
-        $firstFrom = now()->subDays(50)->toDateString();
+        $firstFrom = now('Asia/Riyadh')->subDays(50)->toDateString();
         $firstCar = collect($this->getJson("/api/entry-links?from={$firstFrom}&to={$to}&per_page=10")->json('data'))
             ->firstWhere('entry_url', 'https://shop.test/products/car');
 
@@ -307,8 +307,8 @@ class EntryLinksGroupingTest extends TestCase
     public function test_entry_links_default_to_five_per_page(): void
     {
         $this->actingStore();
-        $from = now()->subDays(7)->toDateString();
-        $to = now()->toDateString();
+        $from = now('Asia/Riyadh')->subDays(7)->toDateString();
+        $to = now('Asia/Riyadh')->toDateString();
 
         $this->getJson("/api/entry-links?from={$from}&to={$to}")
             ->assertOk()

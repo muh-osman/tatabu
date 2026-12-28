@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { endOfMonth, format, startOfMonth, subDays, subMonths } from 'date-fns'
 import { CalendarDays, MoreHorizontal, Search } from 'lucide-react'
 import { useEffect, useRef, useState, useMemo, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -11,35 +10,8 @@ import { analyticsPrefix, api, getSelectedStoreId, type TrackingLinkRow } from '
 import { getCommonCopy, type CommonCopy } from '@/lib/i18n/appCopy'
 import { getTrackingLinksCopy } from '@/lib/i18n/trackingLinksCopy'
 import { usePublicLang, type PublicLang } from '@/lib/publicLang'
+import { analyticsToday, getVisitRange } from '@/lib/visitReportDates'
 import { formatCurrency, formatNumber, formatPercent, formatRelativeDays } from '@/lib/utils'
-
-const ALL_TIME_FROM = '2000-01-01'
-
-function getRange(preset: string, from: string, to: string) {
-  const now = new Date()
-  if (preset === 'today') {
-    const day = format(now, 'yyyy-MM-dd')
-    return { from: day, to: day }
-  }
-  if (preset === 'yesterday') {
-    const day = format(subDays(now, 1), 'yyyy-MM-dd')
-    return { from: day, to: day }
-  }
-  if (preset === 'month') {
-    return { from: format(startOfMonth(now), 'yyyy-MM-dd'), to: format(now, 'yyyy-MM-dd') }
-  }
-  if (preset === 'last_month') {
-    const last = subMonths(now, 1)
-    return { from: format(startOfMonth(last), 'yyyy-MM-dd'), to: format(endOfMonth(last), 'yyyy-MM-dd') }
-  }
-  if (preset === '30days') {
-    return { from: format(subDays(now, 30), 'yyyy-MM-dd'), to: format(now, 'yyyy-MM-dd') }
-  }
-  if (preset === 'all') {
-    return { from: ALL_TIME_FROM, to: format(now, 'yyyy-MM-dd') }
-  }
-  return { from, to }
-}
 
 export function TrackingLinksPage() {
   const { lang } = usePublicLang()
@@ -49,8 +21,8 @@ export function TrackingLinksPage() {
   const queryClient = useQueryClient()
   const presets = useMemo(() => periodOptions(lang, common), [lang, common])
   const [preset, setPreset] = useState('30days')
-  const [from, setFrom] = useState(format(subDays(new Date(), 30), 'yyyy-MM-dd'))
-  const [to, setTo] = useState(format(new Date(), 'yyyy-MM-dd'))
+  const [from, setFrom] = useState(getVisitRange('30days', '', '').from)
+  const [to, setTo] = useState(getVisitRange('30days', '', '').to)
   const [status, setStatus] = useState('all')
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -69,7 +41,7 @@ export function TrackingLinksPage() {
   const [toast, setToast] = useState('')
 
   const storeId = getSelectedStoreId()
-  const range = useMemo(() => getRange(preset, from, to), [preset, from, to])
+  const range = useMemo(() => getVisitRange(preset, from, to), [preset, from, to])
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 300)
@@ -130,7 +102,7 @@ export function TrackingLinksPage() {
   }
 
   function openCustomRange() {
-    const today = format(new Date(), 'yyyy-MM-dd')
+    const today = analyticsToday()
     setDraftFrom(preset === 'custom' ? from : today)
     setDraftTo(preset === 'custom' ? to : today)
     setRangeError('')

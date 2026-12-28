@@ -16,6 +16,7 @@ class TrackingLinkMetrics
         private VisitAccounting $accounting,
         private OrderEligibility $eligibility,
         private FirstKnownSourceAttribution $attribution,
+        private VisitFunnelMetrics $funnel,
     ) {}
 
     /**
@@ -23,10 +24,7 @@ class TrackingLinkMetrics
      */
     public function report(Store $store, string $from, string $to, string $status = 'all', ?string $query = null): array
     {
-        [$fromAt, $toAt] = [
-            Carbon::parse($from)->startOfDay(),
-            Carbon::parse($to)->endOfDay(),
-        ];
+        [$fromAt, $toAt] = VisitReportPeriod::bounds($from, $to);
 
         $links = TrackingLink::query()
             ->where('store_id', $store->id)
@@ -156,10 +154,7 @@ class TrackingLinkMetrics
      */
     public function behavior(Store $store, TrackingLink $link, string $from, string $to): array
     {
-        [$fromAt, $toAt] = [
-            Carbon::parse($from)->startOfDay(),
-            Carbon::parse($to)->endOfDay(),
-        ];
+        [$fromAt, $toAt] = VisitReportPeriod::bounds($from, $to);
         $url = $this->links->appendCode($link->destination_url, $link->code);
         $sessions = TrackingSession::query()
             ->where('store_id', $store->id)
@@ -209,6 +204,11 @@ class TrackingLinkMetrics
             'orders_same_session' => $sameSessionOrders,
             'orders_30_days' => $attributed['orders'],
             'orders' => $attributed['orders'],
+            'funnel' => $this->funnel->build(
+                $sessions,
+                $attributed['same_session_buyer_ids'],
+                $attributed['later_buyer_ids']
+            ),
             'sources' => [],
             'lcp_p75' => null,
             'lcp_rating' => null,
@@ -219,11 +219,17 @@ class TrackingLinkMetrics
      * First known source for the identity, with no lookback window. The attributed visit must be this link and inside the report period.
      *
      * @param  Collection<int, TrackingSession>  $periodSessions
-     * @return array{orders: int, buyers: int, sales: float}
+     * @return array{orders: int, buyers: int, sales: float, same_session_buyer_ids: list<int>, later_buyer_ids: list<int>}
      */
     private function attributedOrders(Store $store, int $linkId, Collection $periodSessions, Carbon $fromAt, Carbon $toAt): array
     {
-        $empty = ['orders' => 0, 'buyers' => 0, 'sales' => 0.0];
+        $empty = [
+            'orders' => 0,
+            'buyers' => 0,
+            'sales' => 0.0,
+            'same_session_buyer_ids' => [],
+            'later_buyer_ids' => [],
+        ];
         $identityIds = $periodSessions->map(fn (TrackingSession $session) => $this->accounting->identity($session))->filter()->unique()->values();
         if ($identityIds->isEmpty()) {
             return $empty;
@@ -233,6 +239,8 @@ class TrackingLinkMetrics
         $orders = $this->ordersForIdentities($store, $periodSessions);
 
         $buyers = [];
+        $sameSession = [];
+        $later = [];
         $count = 0;
         $sales = 0.0;
         foreach ($orders as $order) {
@@ -250,10 +258,25 @@ class TrackingLinkMetrics
             }
             $count++;
             $buyers[(int) $orderIdentity] = true;
+            if ($this->funnel->purchasedInSession($order, $first)) {
+                $sameSession[(int) $orderIdentity] = true;
+            } else {
+                $later[(int) $orderIdentity] = true;
+            }
             $sales += $this->eligibility->netOrderSales($order);
         }
 
-        return ['orders' => $count, 'buyers' => count($buyers), 'sales' => round($sales, 2)];
+        foreach (array_keys($sameSession) as $identity) {
+            unset($later[$identity]);
+        }
+
+        return [
+            'orders' => $count,
+            'buyers' => count($buyers),
+            'sales' => round($sales, 2),
+            'same_session_buyer_ids' => array_map('intval', array_keys($sameSession)),
+            'later_buyer_ids' => array_map('intval', array_keys($later)),
+        ];
     }
 
     /**
@@ -279,7 +302,7 @@ class TrackingLinkMetrics
             })
             ->orderBy('started_at')
             ->orderBy('id')
-            ->get(['id', 'visitor_id', 'identity_id', 'tracking_link_id', 'started_at', 'source_name'])
+            ->get(['id', 'visitor_id', 'identity_id', 'tracking_link_id', 'started_at', 'last_activity_at', 'ended_at', 'source_name'])
             ->groupBy(fn (TrackingSession $session) => $this->accounting->identity($session));
     }
 

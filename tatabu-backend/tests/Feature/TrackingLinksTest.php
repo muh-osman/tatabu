@@ -19,8 +19,8 @@ class TrackingLinksTest extends TestCase
     public function test_tracking_link_is_created_and_attached_without_splitting_the_entry_page(): void
     {
         [$store] = $this->actingStore('https://shop.test');
-        $from = now()->subDays(7)->toDateString();
-        $to = now()->toDateString();
+        $from = now('Asia/Riyadh')->subDays(7)->toDateString();
+        $to = now('Asia/Riyadh')->toDateString();
 
         $created = $this->postJson('/api/tracking-links', [
             'name' => 'إعلان سناب حملة الصيف',

@@ -9,4 +9,6 @@ return [
 
     'frontend_url' => env('FRONTEND_URL', 'https://tatabu.io'),
 
+    'analytics_timezone' => env('TATABU_ANALYTICS_TIMEZONE', 'Asia/Riyadh'),
+
 ];

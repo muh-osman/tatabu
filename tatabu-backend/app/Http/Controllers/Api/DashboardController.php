@@ -248,7 +248,7 @@ class DashboardController extends Controller
         $validated = $request->validate([
             'from' => ['required', 'date'],
             'to' => ['required', 'date', 'after_or_equal:from'],
-            'sort_by' => ['nullable', 'in:visits,unique_visitors,buyers,last_visit_at,last_purchase_at,orders,conversion_rate,engaged_rate,bounce_rate,stayed_10s,scroll_50,add_to_cart,whatsapp_clicks,checkout_reached,orders_same_session,orders_30_days,sales'],
+            'sort_by' => ['nullable', 'in:visits,unique_visitors,buyers,last_visit_at,last_purchase_at,orders,conversion_rate,engaged_rate,bounce_rate,stayed_10s,scroll_50,stayed_10s_unique_visitors,scroll_50_unique_visitors,add_to_cart,whatsapp_clicks,checkout_reached,orders_same_session,orders_30_days,sales'],
             'sort_dir' => ['nullable', 'in:asc,desc'],
             'page' => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', 'in:5,10,25,50,100'],

@@ -84,6 +84,15 @@ export type JourneySession = {
   events: SessionEvent[]
 }
 
+export type FunnelMetrics = {
+  unique_visitors: number
+  whatsapp_clicks: number
+  add_to_cart: number
+  checkout_reached: number
+  buyers_same_session: number
+  buyers_later: number
+}
+
 export type VisitSourceType = {
   visit_type: 'ad' | 'organic' | 'unspecified'
   unique_visitors: number
@@ -108,6 +117,7 @@ export type VisitSourceLink = {
   orders_same_session?: number
   orders_30_days?: number
   engaged_count?: number
+  funnel?: FunnelMetrics
 }
 
 export type VisitSource = {
@@ -130,6 +140,7 @@ export type VisitSource = {
   orders_same_session?: number
   engaged_count?: number
   orders_30_days?: number
+  funnel?: FunnelMetrics
   types?: VisitSourceType[]
   links?: VisitSourceLink[]
 }
@@ -197,6 +208,9 @@ export type CampaignRow = {
   last_visit_at?: string
   last_purchase_at?: string | null
   badge?: 'best_seller' | 'top_conversion' | null
+  stayed_10s_unique_visitors?: number
+  scroll_50_unique_visitors?: number
+  funnel?: FunnelMetrics
 }
 
 export type TikTokMetrics = {
@@ -600,6 +614,8 @@ export type EntryLinksSummary = {
   total_bounce: number
   total_stayed_10s: number
   total_scroll_50: number
+  total_stayed_10s_unique_visitors?: number
+  total_scroll_50_unique_visitors?: number
   total_engaged: number
   total_whatsapp: number
   total_checkout: number

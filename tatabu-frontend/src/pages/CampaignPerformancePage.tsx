@@ -1,5 +1,4 @@
 import { useQuery } from '@tanstack/react-query'
-import { endOfMonth, format, startOfMonth, subDays, subMonths } from 'date-fns'
 import { ArrowLeft, CalendarDays, ChevronDown, Copy } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
@@ -22,8 +21,8 @@ import {
   formatPercent,
   urlCellClass,
 } from '@/lib/utils'
+import { getVisitRange } from '@/lib/visitReportDates'
 
-const ALL_TIME_FROM = '2000-01-01'
 
 function getPresets(common: CommonCopy, copy: CampaignPerformanceCopy) {
   return [
@@ -35,32 +34,6 @@ function getPresets(common: CommonCopy, copy: CampaignPerformanceCopy) {
     { value: 'all', label: copy.allTime },
     { value: 'custom', label: copy.customPeriod },
   ]
-}
-
-function getRange(preset: string, from: string, to: string) {
-  const now = new Date()
-  if (preset === 'today') {
-    const day = format(now, 'yyyy-MM-dd')
-    return { from: day, to: day }
-  }
-  if (preset === 'yesterday') {
-    const day = format(subDays(now, 1), 'yyyy-MM-dd')
-    return { from: day, to: day }
-  }
-  if (preset === 'month') {
-    return { from: format(startOfMonth(now), 'yyyy-MM-dd'), to: format(now, 'yyyy-MM-dd') }
-  }
-  if (preset === 'last_month') {
-    const last = subMonths(now, 1)
-    return { from: format(startOfMonth(last), 'yyyy-MM-dd'), to: format(endOfMonth(last), 'yyyy-MM-dd') }
-  }
-  if (preset === '30days') {
-    return { from: format(subDays(now, 30), 'yyyy-MM-dd'), to: format(now, 'yyyy-MM-dd') }
-  }
-  if (preset === 'all') {
-    return { from: ALL_TIME_FROM, to: format(now, 'yyyy-MM-dd') }
-  }
-  return { from, to }
 }
 
 function visitsPath(preset: string, range: { from: string; to: string }) {
@@ -94,9 +67,9 @@ export function CampaignReportPage() {
   const variantType = searchParams.get('variant_type') ?? ''
   const variantSource = searchParams.get('variant_source') ?? ''
   const preset = searchParams.get('preset') || '30days'
-  const from = searchParams.get('from') || format(subDays(new Date(), 30), 'yyyy-MM-dd')
-  const to = searchParams.get('to') || format(new Date(), 'yyyy-MM-dd')
-  const range = useMemo(() => getRange(preset, from, to), [preset, from, to])
+  const from = searchParams.get('from') || getVisitRange('30days', '', '').from
+  const to = searchParams.get('to') || getVisitRange('30days', '', '').to
+  const range = useMemo(() => getVisitRange(preset, from, to), [preset, from, to])
 
   const reportQuery = useQuery({
     queryKey: ['campaign-report', getSelectedStoreId(), url, trackingId, range.from, range.to],
@@ -122,7 +95,7 @@ export function CampaignReportPage() {
   if (!url && !trackingId) return <Navigate to={`${analyticsPrefix()}/entry-links`} replace />
 
   function periodParams(nextPreset: string, nextFrom: string, nextTo: string, nextView: 'behavior' | 'sources') {
-    const nextRange = getRange(nextPreset, nextFrom, nextTo)
+    const nextRange = getVisitRange(nextPreset, nextFrom, nextTo)
     const params: Record<string, string> = {
       from: nextRange.from,
       to: nextRange.to,
@@ -168,6 +141,7 @@ export function CampaignReportPage() {
   }
 
   const report = reportQuery.data?.data[0]
+  const requestedDetail = Boolean(variant)
   const detail = findSourceLink(report, variant, variantType, variantSource)
 
   const period = periodLabel(preset, range.from, range.to, common, copy)
@@ -184,7 +158,7 @@ export function CampaignReportPage() {
           variant="outline"
           className="shrink-0 rounded-full bg-white px-4 shadow-sm"
           onClick={() => {
-            if (detail) {
+            if (requestedDetail) {
               closeLink()
               return
             }
@@ -196,7 +170,7 @@ export function CampaignReportPage() {
           }}
         >
           <ArrowLeft className="size-4 rtl:hidden" />
-          {detail ? copy.backToSources : trackingId ? copy.backToTracking : copy.backToVisits}
+          {requestedDetail ? copy.backToSources : trackingId ? copy.backToTracking : copy.backToVisits}
           <ArrowLeft className="size-4 ltr:hidden" />
         </Button>
       </header>
@@ -228,7 +202,7 @@ export function CampaignReportPage() {
                 ))}
               </Select>
             </div>
-            <ReportUrl url={detail?.entry_url || report?.entry_url || url} copyLabel={copy.copyUrl} copiedLabel={copy.copied} />
+            <ReportUrl url={detail?.entry_url || (requestedDetail ? variant : report?.entry_url || url)} copyLabel={copy.copyUrl} copiedLabel={copy.copied} />
           </div>
         </div>
         {preset === 'custom' && (
@@ -251,6 +225,12 @@ export function CampaignReportPage() {
         <p className="text-sm text-red-600">
           {reportQuery.error instanceof Error ? reportQuery.error.message : copy.reportLoadFailed}
         </p>
+      ) : requestedDetail && report && !detail ? (
+        <Card>
+          <CardContent className="pt-6 text-sm text-[var(--color-muted-foreground)]">
+            {copy.reportLinkEmpty}
+          </CardContent>
+        </Card>
       ) : !report || report.visits === 0 ? (
         <Card>
           <CardContent className="pt-6 text-sm text-[var(--color-muted-foreground)]">
@@ -264,7 +244,7 @@ export function CampaignReportPage() {
   )
 }
 
-const FUNNEL_COLORS = ['#00a6e8', '#2879f5', '#6558f5', '#00b5a8', '#f59b00', '#f56b00', '#f91b58', '#00a63c']
+const FUNNEL_COLORS = ['#00a6e8', '#2879f5', '#6558f5', '#00b5a8', '#f59b00', '#00a63c']
 
 function CampaignReport({
   row,
@@ -281,30 +261,28 @@ function CampaignReport({
 }) {
   const copy = getCampaignPerformanceCopy(lang)
   const sources = row.sources ?? []
-  const [sourceKey, setSourceKey] = useState('')
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const rate = (value?: number | null) => formatPercent(value, 0)
 
   useEffect(() => {
-    setSourceKey('')
     setOpen({})
   }, [row.entry_url])
 
-  const selected = sources.find((source) => sourceIdentity(source) === sourceKey)
-  const slice = detail ? linkSlice(detail) : selected ? sourceSlice(selected) : rowSlice(row)
+  const slice = detail ? linkSlice(detail) : rowSlice(row)
+  const funnel = detail ? detail.funnel : row.funnel
   const linkCount = new Set(sources.flatMap((source) => (source.links ?? []).map((link) => link.entry_url))).size
   const engaged = slice.engaged_count
   const bounced = Math.max(0, slice.visits - engaged)
-  const stages = [
-    { label: copy.stageVisits, value: slice.visits },
-    { label: copy.stageStayed10s, value: slice.stayed_10s },
-    { label: copy.stageScroll50, value: slice.scroll_50 },
-    { label: copy.stageWhatsapp, value: slice.whatsapp_clicks },
-    { label: copy.stageAddToCart, value: slice.add_to_cart },
-    { label: copy.stageCheckout, value: slice.checkout_reached },
-    { label: copy.stageOrdersSameSession, value: slice.orders_same_session },
-    { label: copy.stageOrders30Days, value: slice.orders_30_days },
-  ]
+  const stages = funnel
+    ? [
+        { label: copy.stageVisits, value: funnel.unique_visitors },
+        { label: copy.stageWhatsapp, value: funnel.whatsapp_clicks },
+        { label: copy.stageAddToCart, value: funnel.add_to_cart },
+        { label: copy.stageCheckout, value: funnel.checkout_reached },
+        { label: copy.stageOrdersSameSession, value: funnel.buyers_same_session },
+        { label: copy.stageOrders30Days, value: funnel.buyers_later },
+      ]
+    : []
 
   return (
     <div className="space-y-4">
@@ -313,18 +291,10 @@ function CampaignReport({
           <CardContent className="space-y-5 px-4 py-5 sm:px-6">
             {detail ? (
               <p dir="ltr" className="truncate text-start text-sm text-[var(--color-muted-foreground)]">{detail.name || displayUrl(detail.entry_url)}</p>
-            ) : (
-            <div className="flex">
-              <Select className="w-full sm:max-w-xs" value={sourceKey} aria-label={copy.allSources} onChange={(event) => setSourceKey(event.target.value)}>
-                <option value="">{copy.allSources}</option>
-                {sources.filter((source) => source.visits > 0).map((source) => (
-                  <option key={sourceIdentity(source)} value={sourceIdentity(source)}>
-                    {source.name ?? copy.unknown}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            )}
+            ) : null}
+            {!funnel ? (
+              <p className="text-sm text-red-600">{copy.reportFunnelMissing}</p>
+            ) : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <RateCard
                 label={copy.engagedRate}
@@ -347,7 +317,7 @@ function CampaignReport({
             </div>
             <div className="space-y-2">
               {stages.map((stage, index) => {
-                const stageRate = percent(stage.value, slice.visits)
+                const stageRate = percent(stage.value, funnel?.unique_visitors ?? 0)
                 return (
                   <div key={stage.label} className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-3 sm:grid-cols-[7.5rem_minmax(0,1fr)]">
                     <div className="flex h-11 items-center justify-center">
@@ -593,20 +563,6 @@ function rowSlice(row: CampaignRow) {
     orders_same_session: row.orders_same_session,
     orders_30_days: row.orders_30_days,
     engaged_count: row.engaged_count ?? 0,
-  }
-}
-
-function sourceSlice(source: VisitSource) {
-  return {
-    visits: source.visits,
-    stayed_10s: source.stayed_10s ?? 0,
-    scroll_50: source.scroll_50 ?? 0,
-    whatsapp_clicks: source.whatsapp_clicks ?? 0,
-    add_to_cart: source.add_to_cart ?? 0,
-    checkout_reached: source.checkout_reached ?? 0,
-    orders_same_session: source.orders_same_session ?? 0,
-    orders_30_days: source.orders_30_days ?? source.orders,
-    engaged_count: source.engaged_count ?? 0,
   }
 }
 

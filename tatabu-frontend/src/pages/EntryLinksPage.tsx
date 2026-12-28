@@ -1,5 +1,4 @@
 import { useQuery } from '@tanstack/react-query'
-import { endOfMonth, format, startOfMonth, subDays, subMonths } from 'date-fns'
 import { CalendarDays, Search, Settings2 } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
@@ -12,9 +11,9 @@ import { analyticsPrefix, api, getSelectedStoreId, type CampaignRow, type EntryL
 import { getCommonCopy, type CommonCopy } from '@/lib/i18n/appCopy'
 import { getEntryLinksCopy, type EntryLinksCopy } from '@/lib/i18n/entryLinksCopy'
 import { usePublicLang, type PublicLang } from '@/lib/publicLang'
+import { analyticsToday, getVisitRange } from '@/lib/visitReportDates'
 import { cn, formatCurrency, formatNumber, formatPercent, formatRelativeAgo } from '@/lib/utils'
 
-const ALL_TIME_FROM = '2000-01-01'
 const CARD_KEYS = [
   'link_count',
   'unique_visitors',
@@ -103,32 +102,6 @@ function getColumnOptions(copy: EntryLinksCopy) {
   ]
 }
 
-function getRange(preset: string, from: string, to: string) {
-  const now = new Date()
-  if (preset === 'today') {
-    const day = format(now, 'yyyy-MM-dd')
-    return { from: day, to: day }
-  }
-  if (preset === 'yesterday') {
-    const day = format(subDays(now, 1), 'yyyy-MM-dd')
-    return { from: day, to: day }
-  }
-  if (preset === 'month') {
-    return { from: format(startOfMonth(now), 'yyyy-MM-dd'), to: format(now, 'yyyy-MM-dd') }
-  }
-  if (preset === 'last_month') {
-    const last = subMonths(now, 1)
-    return { from: format(startOfMonth(last), 'yyyy-MM-dd'), to: format(endOfMonth(last), 'yyyy-MM-dd') }
-  }
-  if (preset === '30days') {
-    return { from: format(subDays(now, 30), 'yyyy-MM-dd'), to: format(now, 'yyyy-MM-dd') }
-  }
-  if (preset === 'all') {
-    return { from: ALL_TIME_FROM, to: format(now, 'yyyy-MM-dd') }
-  }
-  return { from, to }
-}
-
 function prefsKey(name: string) {
   return `tatabu_entry_v2_${name}_${getSelectedStoreId() ?? 'default'}`
 }
@@ -200,8 +173,8 @@ const COLUMN_SORT: Record<string, string> = {
   unique_visitors: 'unique_visitors',
   bounce_rate: 'bounce_rate',
   engaged_rate: 'engaged_rate',
-  stayed_10s: 'stayed_10s',
-  scroll_50: 'scroll_50',
+  stayed_10s: 'stayed_10s_unique_visitors',
+  scroll_50: 'scroll_50_unique_visitors',
   add_to_cart: 'add_to_cart',
   whatsapp: 'whatsapp_clicks',
   checkout: 'checkout_reached',
@@ -224,8 +197,8 @@ export function EntryLinksPage() {
   const cardOptions = getCardOptions(copy)
   const columnOptions = getColumnOptions(copy)
   const [preset, setPreset] = useState(searchParams.get('preset') || '30days')
-  const [from, setFrom] = useState(searchParams.get('from') || format(subDays(new Date(), 30), 'yyyy-MM-dd'))
-  const [to, setTo] = useState(searchParams.get('to') || format(new Date(), 'yyyy-MM-dd'))
+  const [from, setFrom] = useState(searchParams.get('from') || getVisitRange('30days', '', '').from)
+  const [to, setTo] = useState(searchParams.get('to') || getVisitRange('30days', '', '').to)
   const [sortBy, setSortBy] = useState('unique_visitors')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
   const [minVisits, setMinVisits] = useState(0)
@@ -244,7 +217,7 @@ export function EntryLinksPage() {
   const [rangeError, setRangeError] = useState('')
 
   const storeId = getSelectedStoreId()
-  const range = useMemo(() => getRange(preset, from, to), [preset, from, to])
+  const range = useMemo(() => getVisitRange(preset, from, to), [preset, from, to])
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 300)
@@ -303,7 +276,7 @@ export function EntryLinksPage() {
   }
 
   function openCustomRange() {
-    const today = format(new Date(), 'yyyy-MM-dd')
+    const today = analyticsToday()
     setDraftFrom(preset === 'custom' ? from : today)
     setDraftTo(preset === 'custom' ? to : today)
     setRangeError('')
@@ -727,9 +700,9 @@ function cardValue(key: string, summary?: EntryLinksSummary) {
     case 'add_to_cart':
       return formatNumber(summary.total_add_to_cart)
     case 'stayed_10s':
-      return formatNumber(summary.total_stayed_10s)
+      return formatNumber(summary.total_stayed_10s_unique_visitors)
     case 'scroll_50':
-      return formatNumber(summary.total_scroll_50)
+      return formatNumber(summary.total_scroll_50_unique_visitors)
     case 'whatsapp':
       return formatNumber(summary.total_whatsapp)
     case 'checkout':
@@ -759,8 +732,8 @@ function renderColumn(row: CampaignRow, key: string, lang: PublicLang) {
   if (key === 'conversion_rate') return pct(row.conversion_rate)
   if (key === 'engaged_rate') return pct(row.engaged_rate)
   if (key === 'bounce_rate') return pct(row.bounce_rate)
-  if (key === 'stayed_10s') return formatNumber(row.stayed_10s)
-  if (key === 'scroll_50') return formatNumber(row.scroll_50)
+  if (key === 'stayed_10s') return formatNumber(row.stayed_10s_unique_visitors)
+  if (key === 'scroll_50') return formatNumber(row.scroll_50_unique_visitors)
   if (key === 'whatsapp') return formatNumber(row.whatsapp_clicks)
   if (key === 'checkout') return formatNumber(row.checkout_reached)
   if (key === 'orders_same_session') return formatNumber(row.orders_same_session)

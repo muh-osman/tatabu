@@ -21,6 +21,7 @@ class MetricsCalculator
         protected OrderEligibility $eligibility,
         protected StoreLogo $storeLogo,
         protected FirstKnownSourceAttribution $attribution,
+        protected VisitFunnelMetrics $funnel,
     ) {}
 
     public function campaignMetrics(
@@ -183,7 +184,7 @@ class MetricsCalculator
      */
     protected function baseRows(int $storeId, string $from, string $to, string $sortBy, string $sortDir): Collection
     {
-        $sessions = $this->baseSessionsQuery($storeId, null, $from, $to)->get()
+        $sessions = $this->baseSessionsQuery($storeId, null, $from, $to, false, true)->get()
             ->filter(fn (TrackingSession $session) => $this->isEntryPageUrl($session->entry_url))
             ->values();
         $logos = TrafficSource::query()->get()->keyBy(fn (TrafficSource $source) => mb_strtolower($source->name));
@@ -236,6 +237,8 @@ class MetricsCalculator
         $checkoutIds = $this->uniqueCheckoutIdentities($sessions);
         $sameSessionBuyers = $attribution['same_session_buyer_ids'];
         $laterBuyers = $attribution['later_buyer_ids'];
+        $stayedIds = $this->funnel->stayedTenSecondIdentities($sessions);
+        $scrollIds = $this->funnel->uniqueEventIdentities($sessions, 'scroll_50');
 
         $row['engaged_count'] = $engaged;
         $row['engaged_rate'] = $this->rate($engaged, $visits);
@@ -255,6 +258,9 @@ class MetricsCalculator
         $row['unique_visitors'] = $visitorIds->count();
         $row['buyers'] = $buyers;
         $row['conversion_rate'] = $this->rate($buyers, $visitorIds->count());
+        $row['stayed_10s_unique_visitors'] = count($stayedIds);
+        $row['scroll_50_unique_visitors'] = count($scrollIds);
+        $row['funnel'] = $this->funnel->build($sessions, $sameSessionBuyers, $laterBuyers);
         $product = $catalog[$this->productPathKey($baseUrl)] ?? null;
         $row['sales'] = $attribution['sales'];
         $row['page_title'] = $this->dominantPageTitle($sessions);
@@ -269,6 +275,8 @@ class MetricsCalculator
         $row['_checkout_ids'] = $checkoutIds;
         $row['_same_session_ids'] = $sameSessionBuyers;
         $row['_later_ids'] = $laterBuyers;
+        $row['_stayed_10s_ids'] = $stayedIds;
+        $row['_scroll_50_ids'] = $scrollIds;
 
         return $row;
     }
@@ -286,6 +294,9 @@ class MetricsCalculator
             'last_purchase_at' => null,
             'unique_visitors' => 0,
             'buyers' => 0,
+            'stayed_10s_unique_visitors' => 0,
+            'scroll_50_unique_visitors' => 0,
+            'funnel' => $this->funnel->empty(),
             'sources' => [],
         ]);
     }
@@ -296,9 +307,20 @@ class MetricsCalculator
      */
     protected function filterByQuery(Collection $rows, string $query): Collection
     {
-        $needle = mb_strtolower(trim($query));
+        $trimmed = trim($query);
+        $needle = mb_strtolower($trimmed);
         if ($needle === '') {
             return $rows;
+        }
+
+        if (preg_match('#^https?://#i', $trimmed)) {
+            $canonical = mb_strtolower($this->urls->canonical($trimmed));
+            $canonicalMatch = $rows->filter(function (array $row) use ($canonical) {
+                return mb_strtolower((string) $row['entry_url']) === $canonical;
+            })->values();
+            if ($canonicalMatch->isNotEmpty()) {
+                return $canonicalMatch;
+            }
         }
 
         $decodedNeedle = mb_strtolower(rawurldecode($needle));
@@ -398,15 +420,26 @@ class MetricsCalculator
             $bySource[$key]['types'][$type]['orders']++;
             $bySource[$key]['types'][$type]['sales'] += $orderSales;
             $bySource[$key]['types'][$type]['buyer_ids'][$visitorId] = true;
+            $bySource[$key]['same_session_buyer_ids'] ??= [];
+            $bySource[$key]['later_buyer_ids'] ??= [];
             $bySource[$key]['links'][$variant][$type] ??= [
                 'orders' => 0,
                 'sales' => 0.0,
                 'buyer_ids' => [],
+                'same_session_buyer_ids' => [],
+                'later_buyer_ids' => [],
                 'name' => null,
             ];
             $bySource[$key]['links'][$variant][$type]['orders']++;
             $bySource[$key]['links'][$variant][$type]['sales'] += $orderSales;
             $bySource[$key]['links'][$variant][$type]['buyer_ids'][$visitorId] = true;
+            if ($item['same_session']) {
+                $bySource[$key]['same_session_buyer_ids'][$visitorId] = true;
+                $bySource[$key]['links'][$variant][$type]['same_session_buyer_ids'][$visitorId] = true;
+            } else {
+                $bySource[$key]['later_buyer_ids'][$visitorId] = true;
+                $bySource[$key]['links'][$variant][$type]['later_buyer_ids'][$visitorId] = true;
+            }
             $linkId = (int) ($first->tracking_link_id ?? 0);
             if ($linkId && $linkNames->has($linkId)) {
                 $bySource[$key]['links'][$variant][$type]['name'] = $linkNames->get($linkId);
@@ -430,6 +463,13 @@ class MetricsCalculator
         foreach ($bySource as $key => $bucket) {
             $bySource[$key]['sales'] = round($bucket['sales'], 2);
             $bySource[$key]['buyer_ids'] = array_map('intval', array_keys($bucket['buyer_ids']));
+            $sourceSame = $bucket['same_session_buyer_ids'] ?? [];
+            $sourceLater = $bucket['later_buyer_ids'] ?? [];
+            foreach (array_keys($sourceSame) as $visitorId) {
+                unset($sourceLater[$visitorId]);
+            }
+            $bySource[$key]['same_session_buyer_ids'] = array_map('intval', array_keys($sourceSame));
+            $bySource[$key]['later_buyer_ids'] = array_map('intval', array_keys($sourceLater));
             foreach ($bucket['types'] as $type => $typeBucket) {
                 $bySource[$key]['types'][$type]['sales'] = round($typeBucket['sales'], 2);
                 $bySource[$key]['types'][$type]['buyer_ids'] = array_map('intval', array_keys($typeBucket['buyer_ids']));
@@ -438,6 +478,13 @@ class MetricsCalculator
                 foreach ($typeBuckets as $type => $linkBucket) {
                     $bySource[$key]['links'][$variant][$type]['sales'] = round($linkBucket['sales'], 2);
                     $bySource[$key]['links'][$variant][$type]['buyer_ids'] = array_map('intval', array_keys($linkBucket['buyer_ids']));
+                    $linkSame = $linkBucket['same_session_buyer_ids'] ?? [];
+                    $linkLater = $linkBucket['later_buyer_ids'] ?? [];
+                    foreach (array_keys($linkSame) as $visitorId) {
+                        unset($linkLater[$visitorId]);
+                    }
+                    $bySource[$key]['links'][$variant][$type]['same_session_buyer_ids'] = array_map('intval', array_keys($linkSame));
+                    $bySource[$key]['links'][$variant][$type]['later_buyer_ids'] = array_map('intval', array_keys($linkLater));
                 }
             }
         }
@@ -464,7 +511,7 @@ class MetricsCalculator
             return $empty;
         }
 
-        [$fromAt, $toAt] = $this->dateRangeBounds($from, $to);
+        [$fromAt, $toAt] = VisitReportPeriod::bounds($from, $to);
         $orders = $this->ordersForCounting($storeId, $periodSessions)
             ->with('items')
             ->whereNotNull('ordered_at')
@@ -521,6 +568,8 @@ class MetricsCalculator
             'orders' => 0,
             'sales' => 0.0,
             'buyer_ids' => [],
+            'same_session_buyer_ids' => [],
+            'later_buyer_ids' => [],
             'types' => [
                 'ad' => $type(),
                 'organic' => $type(),
@@ -656,6 +705,11 @@ class MetricsCalculator
                 'orders_same_session' => $sameSession,
                 'engaged_count' => $engaged,
                 'orders_30_days' => (int) ($orders['orders'] ?? 0),
+                'funnel' => $this->funnel->build(
+                    $list,
+                    $orders['same_session_buyer_ids'] ?? [],
+                    $orders['later_buyer_ids'] ?? []
+                ),
                 'types' => $types,
                 'links' => $this->sourceLinks($list, $orders['links'] ?? [], $ordersBySession, $linkNames),
             ];
@@ -683,6 +737,7 @@ class MetricsCalculator
             $type = $this->visitTypeKey($session->visit_type);
             $key = $variant."\n".$type;
             $buckets[$key] ??= $this->emptyLinkBucket($variant, $type);
+            $buckets[$key]['sessions'][] = $session;
             $buckets[$key]['visits']++;
             $visitorId = $this->countingId($session);
             if ($visitorId) {
@@ -721,6 +776,8 @@ class MetricsCalculator
                 $buckets[$key]['buyers'] = count($orders['buyer_ids'] ?? []);
                 $buckets[$key]['sales'] = round((float) ($orders['sales'] ?? 0), 2);
                 $buckets[$key]['orders_30_days'] = (int) ($orders['orders'] ?? 0);
+                $buckets[$key]['same_session_buyer_ids'] = $orders['same_session_buyer_ids'] ?? [];
+                $buckets[$key]['later_buyer_ids'] = $orders['later_buyer_ids'] ?? [];
                 if (! $buckets[$key]['name'] && filled($orders['name'] ?? null)) {
                     $buckets[$key]['name'] = $orders['name'];
                 }
@@ -748,6 +805,11 @@ class MetricsCalculator
                     'orders_same_session' => $bucket['orders_same_session'],
                     'orders_30_days' => $bucket['orders_30_days'],
                     'engaged_count' => $bucket['engaged_count'],
+                    'funnel' => $this->funnel->build(
+                        collect($bucket['sessions'] ?? []),
+                        $bucket['same_session_buyer_ids'] ?? [],
+                        $bucket['later_buyer_ids'] ?? []
+                    ),
                 ];
             })
             ->sortBy([
@@ -779,6 +841,9 @@ class MetricsCalculator
             'orders_same_session' => 0,
             'orders_30_days' => 0,
             'engaged_count' => 0,
+            'sessions' => [],
+            'same_session_buyer_ids' => [],
+            'later_buyer_ids' => [],
         ];
     }
 
@@ -796,6 +861,8 @@ class MetricsCalculator
             $row['_checkout_ids'],
             $row['_same_session_ids'],
             $row['_later_ids'],
+            $row['_stayed_10s_ids'],
+            $row['_scroll_50_ids'],
         );
 
         return $row;
@@ -877,9 +944,11 @@ class MetricsCalculator
             ->first();
     }
 
-    protected function baseSessionsQuery(int $storeId, ?string $entryUrl, string $from, string $to, bool $exact = false)
+    protected function baseSessionsQuery(int $storeId, ?string $entryUrl, string $from, string $to, bool $exact = false, bool $visitPeriod = false)
     {
-        [$fromAt, $toAt] = $this->dateRangeBounds($from, $to);
+        [$fromAt, $toAt] = $visitPeriod
+            ? VisitReportPeriod::bounds($from, $to)
+            : $this->dateRangeBounds($from, $to);
 
         $query = TrackingSession::query()
             ->where('store_id', $storeId)
@@ -1131,6 +1200,8 @@ class MetricsCalculator
             'bounce_rate',
             'stayed_10s',
             'scroll_50',
+            'stayed_10s_unique_visitors',
+            'scroll_50_unique_visitors',
             'add_to_cart',
             'whatsapp_clicks',
             'checkout_reached',
@@ -1195,6 +1266,8 @@ class MetricsCalculator
         $checkoutIds = [];
         $sameSessionIds = [];
         $laterIds = [];
+        $stayedIds = [];
+        $scrollIds = [];
         foreach ($rows as $row) {
             foreach ($row['_visitor_ids'] ?? [] as $id) {
                 $visitorIds[(int) $id] = true;
@@ -1217,9 +1290,16 @@ class MetricsCalculator
             foreach ($row['_later_ids'] ?? [] as $id) {
                 $laterIds[(int) $id] = true;
             }
+            foreach ($row['_stayed_10s_ids'] ?? [] as $id) {
+                $stayedIds[(int) $id] = true;
+            }
+            foreach ($row['_scroll_50_ids'] ?? [] as $id) {
+                $scrollIds[(int) $id] = true;
+            }
         }
         $uniqueVisitors = count($visitorIds);
         $buyers = count($buyerIds);
+        $laterIds = array_diff_key($laterIds, $sameSessionIds);
         if ($cartIds !== [] || $rows->contains(fn (array $row) => array_key_exists('_cart_ids', $row))) {
             $addToCart = count($cartIds);
             $whatsapp = count($whatsappIds);
@@ -1240,6 +1320,8 @@ class MetricsCalculator
             'total_bounce' => $bounced,
             'total_stayed_10s' => $stayed,
             'total_scroll_50' => $scroll,
+            'total_stayed_10s_unique_visitors' => count($stayedIds),
+            'total_scroll_50_unique_visitors' => count($scrollIds),
             'total_engaged' => $engaged,
             'total_whatsapp' => $whatsapp,
             'total_checkout' => $checkout,
@@ -1323,18 +1405,7 @@ class MetricsCalculator
      */
     protected function uniqueEventIdentities(Collection $sessions, string $type): array
     {
-        $ids = [];
-        foreach ($sessions as $session) {
-            if (! $session->eventLogs->contains('type', $type)) {
-                continue;
-            }
-            $identity = $this->countingId($session);
-            if ($identity) {
-                $ids[$identity] = true;
-            }
-        }
-
-        return array_map('intval', array_keys($ids));
+        return $this->funnel->uniqueEventIdentities($sessions, $type);
     }
 
     /**
@@ -1343,57 +1414,17 @@ class MetricsCalculator
      */
     protected function uniqueCheckoutIdentities(Collection $sessions): array
     {
-        $ids = [];
-        foreach ($sessions as $session) {
-            if (! $this->sessionReachedCheckout($session)) {
-                continue;
-            }
-            $identity = $this->countingId($session);
-            if ($identity) {
-                $ids[$identity] = true;
-            }
-        }
-
-        return array_map('intval', array_keys($ids));
+        return $this->funnel->uniqueCheckoutIdentities($sessions);
     }
 
     protected function sessionReachedCheckout(TrackingSession $session): bool
     {
-        foreach ($session->pageViews as $pageView) {
-            if ($this->isCheckoutUrl($pageView->url)) {
-                return true;
-            }
-        }
-
-        foreach ($session->eventLogs as $event) {
-            if ($event->type !== 'checkout_reached') {
-                continue;
-            }
-            $url = is_array($event->meta) ? (string) ($event->meta['url'] ?? '') : '';
-            if ($url !== '' && $this->isCheckoutUrl($url)) {
-                return true;
-            }
-        }
-
-        return false;
+        return $this->funnel->sessionReachedCheckout($session);
     }
 
     protected function purchasedInSession(Order $order, TrackingSession $session): bool
     {
-        if ((int) $order->tracking_session_id === (int) $session->id) {
-            return true;
-        }
-
-        if (! $order->ordered_at || ! $session->started_at) {
-            return false;
-        }
-
-        $start = Carbon::parse($session->started_at);
-        $end = $session->ended_at
-            ? Carbon::parse($session->ended_at)
-            : ($session->last_activity_at ? Carbon::parse($session->last_activity_at) : $start->copy()->addMinutes(30));
-
-        return $order->ordered_at->betweenIncluded($start, $end);
+        return $this->funnel->purchasedInSession($order, $session);
     }
 
     protected function rate(int $part, int $total): float
