@@ -350,18 +350,28 @@ function OrderCard({ order, t, lang }: { order: Order; t: JourneyCopy; lang: Pub
         />
       </div>
 
-      <div className="mt-4 grid grid-cols-3 gap-2">
-        <StatBox icon={ShoppingBag} label={t.ordersCount} value={formatNumber(order.orders_count ?? 1)} />
-        <StatBox icon={Layers} label={t.sessionsCount} value={formatNumber(order.sessions_count)} />
-        <StatBox icon={Clock3} label={t.journeyDate} value={formatJourneyLength(order.journey_duration_seconds, lang)} />
-      </div>
+      <div className="mt-auto pt-4">
+        <div className="rounded-xl bg-[var(--color-muted)] p-3">
+          <div className="grid grid-cols-2 gap-3">
+            <CardMetric icon={ShoppingBag} label={t.ordersCount} value={formatNumber(order.orders_count ?? 1)} />
+            <CardMetric icon={Layers} label={t.sessionsCount} value={formatNumber(order.sessions_count)} />
+          </div>
+          <div className="mt-3 flex items-center justify-between gap-3 border-t border-black/5 pt-3">
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-[var(--color-muted-foreground)]">
+              <Clock3 className="size-3.5 shrink-0" />
+              <span>{t.journeyDate}</span>
+            </span>
+            <span className="shrink-0 text-sm font-bold">{formatJourneyLength(order.journey_duration_seconds, lang)}</span>
+          </div>
+        </div>
 
-      <Button className="mt-4 w-full" asChild>
-        <Link to={`${analyticsPrefix()}/orders/${order.id}`}>
-          {t.viewFullJourney}
-          <Link2 className="size-4" />
-        </Link>
-      </Button>
+        <Button className="mt-3 w-full" asChild>
+          <Link to={`${analyticsPrefix()}/orders/${order.id}`}>
+            {t.viewFullJourney}
+            <Link2 className="size-4" />
+          </Link>
+        </Button>
+      </div>
     </article>
   )
 }
@@ -418,7 +428,7 @@ function visitKind(value?: string | null): VisitKind {
   return value === 'ad' || value === 'organic' ? value : 'unspecified'
 }
 
-function StatBox({
+function CardMetric({
   icon: Icon,
   label,
   value,
@@ -428,12 +438,12 @@ function StatBox({
   value: string
 }) {
   return (
-    <div className="rounded-xl bg-[var(--color-muted)] px-3 py-3">
-      <div className="flex items-center justify-between gap-2 text-xs text-[var(--color-muted-foreground)]">
-        <span>{label}</span>
-        <Icon className="size-4 shrink-0" />
-      </div>
-      <p className="mt-2 text-center text-base font-bold">{value}</p>
+    <div className="min-w-0">
+      <p className="flex items-center gap-1.5 text-xs text-[var(--color-muted-foreground)]">
+        <Icon className="size-3.5 shrink-0" />
+        <span className="truncate">{label}</span>
+      </p>
+      <p className="mt-1 text-lg font-bold leading-none">{value}</p>
     </div>
   )
 }
