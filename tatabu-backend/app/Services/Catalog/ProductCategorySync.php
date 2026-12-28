@@ -13,6 +13,10 @@ class ProductCategorySync
      */
     public function syncProduct(Store $store, Product $product, array $payload): void
     {
+        if (! $this->hasAuthoritativeMembership($payload)) {
+            return;
+        }
+
         $categories = $this->extract($payload);
         $ids = [];
         $firstName = null;
@@ -51,14 +55,48 @@ class ProductCategorySync
     }
 
     /**
+     * Remove categories that disappeared only after a complete trusted import.
+     *
+     * @param  list<string>  $seenExternalIds
+     */
+    public function pruneMissing(Store $store, array $seenExternalIds): void
+    {
+        $keep = array_fill_keys(array_map('strval', $seenExternalIds), true);
+        $categories = StoreCategory::query()->where('store_id', $store->id)->get();
+
+        foreach ($categories as $category) {
+            $externalId = $category->external_id !== null ? (string) $category->external_id : '';
+            if ($externalId === '' || isset($keep[$externalId])) {
+                continue;
+            }
+            $category->products()->detach();
+            $category->delete();
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    public function hasAuthoritativeMembership(array $payload): bool
+    {
+        if (array_key_exists('categories', $payload) && is_array($payload['categories'])) {
+            return true;
+        }
+
+        return array_key_exists('category', $payload) && $payload['category'] !== null && $payload['category'] !== '';
+    }
+
+    /**
      * @param  array<string, mixed>  $payload
      * @return list<array{external_id: ?string, name: string}>
      */
     public function extract(array $payload): array
     {
         $raw = $payload['categories'] ?? null;
-        if (! is_array($raw) || $raw === []) {
+        if (! is_array($raw)) {
             $raw = isset($payload['category']) ? [$payload['category']] : [];
+        } elseif ($raw === [] && isset($payload['category'])) {
+            $raw = [$payload['category']];
         }
 
         $categories = [];

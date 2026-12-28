@@ -30,6 +30,7 @@ TATABU_ADMIN_EMAILS=admin@tatabu.io
 5. نفّذ:
    ```bash
    php artisan migrate --force
+   # الهجرة `2026_12_28_000001_product_sync_coverage` تضيف حقول اكتمال الكتالوج والتتبع والطلبات
    php artisan tatabu:create-user admin@tatabu.io password
    php artisan storage:link
    php artisan config:cache

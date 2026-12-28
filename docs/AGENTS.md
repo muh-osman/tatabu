@@ -41,7 +41,7 @@
 | ربط طلب | `OrderSessionLinker` ثم `JourneyAttribution` |
 | رقم في جدول الروابط | `MetricsCalculator` و`FirstKnownSourceAttribution`، ثم `docs/METRICS.md` |
 | رقم حملات TikTok | `TikTokCampaignReport` و`TikTokInsightsService` |
-| أداء منتج (سلة أو زد) | `ZidProductPerformance` و`ProductInsightRules` و`OrderEligibility`؛ مزامنة سلة عبر `SallaCatalogSync` و`SallaPerformanceBootstrap`؛ التصنيفات عبر `ProductCategorySync` بمفتاح Category ID |
+| أداء منتج (سلة أو زد) | `ZidProductPerformance` و`ProductInsightRules` و`ProductDataCoverage` و`OrderEligibility`؛ مزامنة سلة عبر `SallaCatalogSync` و`SallaOrderSync` و`SallaPerformanceBootstrap`؛ مزامنة زد عبر `ZidCatalogSync` و`ZidOrderSync`؛ التصنيفات عبر `ProductCategorySync` بمفتاح Category ID |
 | فوترة المدير | `AdminBillingController` والجداول `plans` / `subscriptions` / `payments` |
 | دمج إعلان TikTok بزيارة | `TikTokAdIdResolver` و`ExternalTouchRecorder` |
 | صفحة لوحة | `src/pages` ومسار في `src/App.tsx` ودالة في `src/lib/api.ts` |

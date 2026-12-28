@@ -74,13 +74,13 @@ webhook طلبات ومنتجات                    ├─ orders + ربط ال
 | `scroll_50` | تمرير 50٪ من الصفحة. مرة واحدة لكل رابط صفحة، مع `meta.url` |
 | `whatsapp_click` | نقرة رابط واتساب. مرة واحدة لكل رابط صفحة، مع `meta.url` |
 | `add_to_cart` | نقرة إضافة للسلة، أو حدث سلة `item.added`، أو حدث زد `addToCart`. مرة واحدة لكل منتج |
-| `checkout_reached` | مسار checkout أو payment، أو حدث زد `startCheckout`. صفحة السلة لا ترسل هذا الحدث |
+| `checkout_reached` | مسار checkout أو payment، أو حدث زد `startCheckout`. صفحة السلة لا ترسل هذا الحدث. الحدث قد يحمل `product_ids` لمنتجات السلة عند الدفع |
 | `purchase` | صفحة شكر أو حدث زد `purchase`، مع معرّف الطلب أو رمزه إن وُجد |
 | `product_view` | صفحة منتج سلة أو زد، أو حدث سلة `product::viewed`، أو حدث زد `productView` |
 | `session_end` | إخفاء التبويب أو مغادرته |
 | `identity` | تغيّر حالة الدخول، لربط Customer ID دون إنشاء مشاهدة جديدة ودون فتح جلسة إن لم تكن هناك جلسة سارية |
 
-`checkout_reached` لا يتكرر داخل الجلسة. `add_to_cart` لا يتكرر لنفس المنتج. `scroll_50` و`whatsapp_click` لا يتكرران لنفس رابط الصفحة. `purchase` يمكن أن يُسجَّل أكثر من مرة لأن الربط يختار جلسة التصفح الأغنى. تحديث حالة الطلب بلا بنود لا يحذف `order_items`.
+`checkout_reached` لا يتكرر داخل الجلسة. حدث دفع لاحق أغنى يدمج `product_ids` على الحدث الأول دون زيادة العدّ. `add_to_cart` لا يتكرر لنفس المنتج. `scroll_50` و`whatsapp_click` لا يتكرران لنفس رابط الصفحة. `purchase` يمكن أن يُسجَّل أكثر من مرة لأن الربط يختار جلسة التصفح الأغنى. تحديث حالة الطلب بلا بنود لا يحذف `order_items`. أول حدث جمع يثبّت `stores.tracking_started_at` إن كان فارغاً.
 
 مشاهدة الصفحة تُرسل فوراً حتى يُحفظ رابط الدخول قبل السلة أو الدفع. إن وصلت LCP خلال 15 ثانية تُحدَّث المشاهدة المفتوحة لنفس الرابط.
 
@@ -138,16 +138,16 @@ Visitor → TrackingSession → PageViews + EventLogs
 
 - OAuth Easy Mode وwebhooks على `POST /api/webhooks/salla` مع التحقق من التوقيع.
 - أحداث التطبيق: التفويض والتثبيت والإزالة.
-- أحداث المتجر: `order.created` و`order.updated`، وتُعالج في الطابور. منتجات سلة تُحفظ عبر webhooks المنتجات وخدمات `Salla/*`.
+- أحداث المتجر: `order.created` و`order.updated`، و`product.created` و`product.updated` و`product.deleted` و`product.available` و`product.quantity.low`، وتُعالج في الطابور. منتجات سلة تُحفظ عبر webhooks المنتجات وخدمات `Salla/*`.
 - سكربت المتجر يقرأ معرّف المتجر من SDK سلة ثم يحمّل `tracker.js`.
 - تجديد التوكن عبر `RefreshSallaTokenJob`.
-- أداء المنتجات على `/products`؛ إن نقص الكتالوج أو بنود الطلب يُزامَنان عند الطلب عبر `SallaPerformanceBootstrap`. مزامنة الكتالوج تجلب كل الصفحات، وتُجدول يومياً عبر `stores:sync-catalogs` مع حفظ `catalog_synced_at` أو `catalog_sync_error`. التصنيفات تُحفظ في `store_categories` بمفتاح Category ID ويُربط المنتج بأكثر من تصنيف.
+- أداء المنتجات على `/products`. فتح الصفحة لا يشغّل استيراداً ثقيلاً؛ النقص يُجدول في الخلفية عبر `SallaPerformanceBootstrap`. مزامنة الكتالوج تجلب كل صفحات المنتجات والتصنيفات، وتُجدول يومياً عبر `stores:sync-catalogs`. النجاح الكامل فقط يحدّث `catalog_synced_at`. طلبات سلة تُجدول عبر `salla:sync-orders`. التصنيفات تُحفظ في `store_categories` بمفتاح Category ID ويُربط المنتج بأكثر من تصنيف.
 
 ### زد
 
 - `stores.platform = zid` و`external_store_id` لمعرّف زد. أعمدة سلة تبقى كما هي لطلبات سلة (`salla_order_id`).
 - `POST /api/webhooks/zid` بـ Basic Auth.
-- الطلبات والمنتجات تُزامَن، وبنود الطلب في `order_items`. تحديث المنتج الجزئي لا يمسح المخزون أو السعر المؤكد بقيمة فارغة. مزامنة الكتالوج اليومية تسجّل `catalog_synced_at` أو `catalog_sync_error`.
+- الطلبات والمنتجات تُزامَن، وبنود الطلب في `order_items`. تحديث المنتج الجزئي لا يمسح المخزون أو السعر أو التصنيفات المؤكدة بقيمة فارغة. مزامنة الكتالوج تجلب كل صفحات المنتجات والتصنيفات. النجاح الكامل فقط يحدّث `catalog_synced_at` و`catalog_sync_status=complete`. طلبات زد تُجدول عبر `zid:sync-orders` مع تغطية `orders_coverage_from/to`.
 - `tracker.js` نفسه مع `data-platform="zid"`.
 - أداء المنتجات على `/zid/products` عبر نفس `ZidProductPerformance`. غياب حالة النشر يُحفظ `unknown` ولا يُعامل نشراً.
 - `stores.logo_url` يُملأ من المنصة أو من شعار واجهة المتجر عند الحاجة.
@@ -216,12 +216,15 @@ admin_audit_logs
 | `app/Services/TikTok/TikTokCampaignReport.php` | جداول الحملات والتحليل والإجمالي |
 | `app/Services/Tracking/VisitAccounting.php` | تفاعل وارتداد وزوار فريدون المشتركة بين الزيارات والمنتجات |
 | `app/Services/Zid/ZidProductPerformance.php` | أرقام أداء المنتجات لسلة وزد |
+| `app/Services/Zid/ProductDataCoverage.php` | جاهزية بطاقات المنتجات حسب التتبع والطلبات والكتالوج |
 | `app/Services/Zid/ProductInsightRules.php` | قواعد بطاقات المنتجات الـ 15 |
 | `app/Services/Tracking/OrderEligibility.php` | أهلية الطلب وصافي الكمية والقيمة بعد الملغى والمرتجع |
 | `app/Services/Catalog/ProductCategorySync.php` | حفظ تصنيفات المتجر بـ Category ID وربط المنتج |
 | `app/Services/Salla/SallaCatalogSync.php` | مزامنة كل صفحات كتالوج سلة |
-| `app/Services/Salla/SallaPerformanceBootstrap.php` | مزامنة كتالوج وبنود سلة عند الحاجة |
+| `app/Services/Salla/SallaPerformanceBootstrap.php` | جدولة مزامنة كتالوج وطلبات سلة عند النقص دون استيراد داخل طلب الصفحة |
 | `app/Console/Commands/SyncStoreCatalogsCommand.php` | مزامنة يومية لكتالوج سلة وزد |
+| `app/Console/Commands/SyncSallaOrdersCommand.php` | مزامنة طلبات سلة لنوافذ المقارنة |
+| `app/Console/Commands/SyncZidOrdersCommand.php` | مزامنة طلبات زد لنوافذ المقارنة |
 | `app/Http/Controllers/Api/AdminBillingController.php` | مشتركون وخطط ومدفوعات وسجل تدقيق |
 | `tatabu-frontend/src/App.tsx` | مسارات اللوحة |
 | `tatabu-frontend/src/lib/api.ts` | عميل الواجهة |

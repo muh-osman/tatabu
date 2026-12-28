@@ -349,6 +349,7 @@ export type ProductPerformanceRow = {
   published: boolean
   category_name: string | null
   category_names?: string[]
+  category_ids?: number[]
   inventory_quantity: number | null
   inventory_infinite: boolean
   cost: number | null
@@ -405,8 +406,10 @@ export type ProductSourceRow = {
     sales: number
   }>
   links?: Array<{
+    id?: string
     entry_url: string
     name: string
+    visit_type?: string
     unique_visitors: number
     visits: number
     buyers: number
@@ -421,10 +424,17 @@ export type ProductBehavior = {
   engaged_count?: number
   bounce_count?: number
   visits?: number
-  steps: Array<{ key: string; count: number; rate: number | null }>
+  steps: Array<{ key: string; count: number | null; rate: number | null; ready?: boolean }>
+  funnel?: {
+    unique_visitors: number
+    steps: Array<{ key: string; count: number | null; rate: number | null; ready?: boolean }>
+  }
 }
 
+export type CardAvailability = Record<string, { ready: boolean; reason: string | null }>
+
 export type ProductCategoryRow = {
+  id: number
   name: string
   products_count: number
   unique_visitors: number
@@ -444,6 +454,7 @@ export type ProductListResponse = {
   data: ProductPerformanceRow[]
   categories?: ProductCategoryRow[]
   rules: ProductInsightRules
+  card_availability?: CardAvailability
   from: string
   to: string
   sold_days: number

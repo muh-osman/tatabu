@@ -50,6 +50,9 @@ class StoreAuthorize extends BaseAction
             ]
         );
 
+        \App\Jobs\SyncSallaCatalogJob::dispatch($store->id);
+        \App\Jobs\SyncStoreOrdersJob::dispatch($store->id);
+
         if ($store->users()->exists()) {
             $store->forceFill([
                 'claim_code_hash' => null,

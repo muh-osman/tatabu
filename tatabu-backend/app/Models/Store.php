@@ -29,6 +29,12 @@ class Store extends Model
         'product_insight_rules',
         'catalog_synced_at',
         'catalog_sync_error',
+        'catalog_sync_status',
+        'tracking_started_at',
+        'orders_coverage_from',
+        'orders_coverage_to',
+        'orders_sync_status',
+        'orders_sync_error',
     ];
 
     protected $hidden = [
@@ -48,6 +54,9 @@ class Store extends Model
             'claim_code_expires_at' => 'datetime',
             'product_insight_rules' => 'array',
             'catalog_synced_at' => 'datetime',
+            'tracking_started_at' => 'datetime',
+            'orders_coverage_from' => 'datetime',
+            'orders_coverage_to' => 'datetime',
         ];
     }
 

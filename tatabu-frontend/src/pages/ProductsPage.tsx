@@ -40,6 +40,7 @@ export function ProductsPage() {
   const [to, setTo] = useState(format(new Date(), 'yyyy-MM-dd'))
   const [soldDays, setSoldDays] = useState(30)
   const [search, setSearch] = useState('')
+  const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null)
   const [suggestOpen, setSuggestOpen] = useState(false)
   const [selectedCard, setSelectedCard] = useState('')
   const [mode, setMode] = useState<'products' | 'categories'>('products')
@@ -72,13 +73,14 @@ export function ProductsPage() {
 
   const rows = productsQuery.data?.data ?? []
   const categories = productsQuery.data?.categories ?? []
+  const availability = productsQuery.data?.card_availability
   const filtered = useMemo(
-    () => applyProductFilters(productsQuery.data?.data ?? [], search),
-    [productsQuery.data, search],
+    () => applyProductFilters(productsQuery.data?.data ?? [], search, 'all', selectedCategoryId),
+    [productsQuery.data, search, selectedCategoryId],
   )
   const tableRows = useMemo(
-    () => sortProducts(rowsForCard(filtered, selectedCard), sortKey, direction),
-    [filtered, selectedCard, sortKey, direction],
+    () => sortProducts(rowsForCard(filtered, selectedCard, availability), sortKey, direction),
+    [filtered, selectedCard, sortKey, direction, availability],
   )
   const suggestions = suggestOpen
     ? (search.trim() ? rows.filter((row) => applyProductFilters([row], search).length > 0) : rows).slice(0, 8)
@@ -87,6 +89,7 @@ export function ProductsPage() {
   useEffect(() => {
     setColumns(readColumns(store?.id))
     setPage(1)
+    setSelectedCategoryId(null)
   }, [store?.id])
 
   if (meQuery.isLoading) return <p className="text-sm text-[var(--color-muted-foreground)]">{copy.loading}</p>
@@ -212,13 +215,20 @@ export function ProductsPage() {
             selected={selectedCard}
             copy={copy}
             lang={lang}
+            availability={availability}
             onSelect={selectCard}
             onHelp={setHelpCard}
           />
           {selectedCard && selectedLabel ? (
             <div className="flex items-center justify-between rounded-xl border bg-white px-3 py-2 text-sm">
               <span>{copy.cardFilter}: <b>{selectedLabel}</b></span>
-              <Button variant="ghost" size="sm" onClick={() => { setSelectedCard(''); setMode('products') }}>{copy.clearFilter}</Button>
+              <Button variant="ghost" size="sm" onClick={() => { setSelectedCard(''); setSelectedCategoryId(null); setMode('products') }}>{copy.clearFilter}</Button>
+            </div>
+          ) : null}
+          {selectedCategoryId != null ? (
+            <div className="flex items-center justify-between rounded-xl border bg-white px-3 py-2 text-sm">
+              <span>{copy.category}: <b>{categories.find((row) => row.id === selectedCategoryId)?.name || copy.category}</b></span>
+              <Button variant="ghost" size="sm" onClick={() => { setSelectedCategoryId(null); setPage(1) }}>{copy.clearFilter}</Button>
             </div>
           ) : null}
             </>
@@ -232,7 +242,7 @@ export function ProductsPage() {
             <CategoryTable
               rows={categories}
               copy={copy}
-              onOpen={(name) => { setSearch(name); setMode('products'); setSelectedCard(''); setPage(1) }}
+              onOpen={(id) => { setSelectedCategoryId(id); setSearch(''); setMode('products'); setSelectedCard(''); setPage(1) }}
             />
           ) : (
             <Card className="min-w-0 overflow-hidden">

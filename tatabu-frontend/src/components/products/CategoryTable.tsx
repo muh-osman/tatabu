@@ -10,7 +10,7 @@ export function CategoryTable({
 }: {
   rows: ProductCategoryRow[]
   copy: ProductsCopy
-  onOpen: (category: string) => void
+  onOpen: (categoryId: number) => void
 }) {
   return (
     <div className="overflow-x-auto rounded-2xl border bg-white">
@@ -29,9 +29,9 @@ export function CategoryTable({
           {rows.length === 0 ? (
             <TableRow><TableCell colSpan={6}>{copy.noResults}</TableCell></TableRow>
           ) : rows.map((row) => (
-            <TableRow key={row.name}>
+            <TableRow key={row.id}>
               <TableCell>
-                <button type="button" className="font-medium hover:underline" onClick={() => onOpen(row.name)}>
+                <button type="button" className="font-medium hover:underline" onClick={() => onOpen(row.id)}>
                   {row.name || copy.uncategorized}
                 </button>
               </TableCell>

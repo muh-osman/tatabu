@@ -107,15 +107,17 @@ export function ProductReport({
                         <TableCell className="text-end tabular-nums">{formatPercent(source.conversion_rate, 0)}</TableCell>
                       </TableRow>
                       {open ? (links.length > 0 ? links : source.children.map((child) => ({
+                        id: child.name,
                         entry_url: child.name,
                         name: childLabel(child.name, copy),
+                        visit_type: child.name,
                         unique_visitors: child.unique_visitors,
                         visits: child.visits,
                         buyers: child.buyers,
                         conversion_rate: child.conversion_rate,
                         sales: child.sales,
                       }))).map((link) => (
-                        <TableRow key={`${key}-${link.entry_url}`}>
+                        <TableRow key={`${key}-${link.id ?? `${link.visit_type ?? ''}-${link.entry_url}`}`}>
                           <TableCell className="ps-8 text-[var(--color-muted-foreground)]">
                             <span dir="ltr" className="break-all">{link.name || link.entry_url}</span>
                           </TableCell>
@@ -156,17 +158,18 @@ export function ProductReport({
               />
             </div>
             <div className="space-y-2">
-              {report.behavior.steps.map((step, index) => {
-                const stageRate = step.rate ?? 0
+              {(report.behavior.funnel?.steps ?? report.behavior.steps).map((step, index) => {
+                const unavailable = step.ready === false || step.count == null
+                const stageRate = unavailable ? 0 : (step.rate ?? 0)
                 return (
                   <div key={step.key} className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-3 sm:grid-cols-[7.5rem_minmax(0,1fr)]">
                     <div className="flex h-11 items-center justify-center">
                       <div
                         className="grid h-8 min-w-11 place-items-center rounded-md text-[11px] font-semibold"
                         style={{
-                          width: `${Math.max(step.count === 0 ? 42 : 52, Math.min(100, stageRate))}%`,
-                          background: step.count === 0 ? '#e8edf2' : FUNNEL_COLORS[index % FUNNEL_COLORS.length],
-                          color: step.count === 0 ? '#596575' : '#fff',
+                          width: `${Math.max((step.count ?? 0) === 0 ? 42 : 52, Math.min(100, stageRate))}%`,
+                          background: (step.count ?? 0) === 0 ? '#e8edf2' : FUNNEL_COLORS[index % FUNNEL_COLORS.length],
+                          color: (step.count ?? 0) === 0 ? '#596575' : '#fff',
                         }}
                       >
                         <span dir="ltr">{formatPercent(stageRate, 0)}</span>
@@ -174,7 +177,7 @@ export function ProductReport({
                     </div>
                     <div className="flex h-11 items-center justify-between gap-3 rounded-lg border bg-white px-3 text-sm">
                       <span className="min-w-0">{copy.steps[step.key as keyof typeof copy.steps] ?? step.key}</span>
-                      <span className="shrink-0 font-semibold tabular-nums">{formatNumber(step.count)}</span>
+                      <span className="shrink-0 font-semibold tabular-nums">{unavailable ? '—' : formatNumber(step.count)}</span>
                     </div>
                   </div>
                 )

@@ -208,6 +208,10 @@ class SessionResolver
     {
         $existing = $this->existingIntentEvent($session, $type, $meta);
         if ($existing) {
+            if ($type === 'checkout_reached') {
+                $this->mergeCheckoutMeta($existing, $meta, $occurredAt);
+            }
+
             return $existing;
         }
 
@@ -259,6 +263,51 @@ class SessionResolver
         }
 
         return null;
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $meta
+     */
+    private function mergeCheckoutMeta(EventLog $event, ?array $meta, Carbon $occurredAt): void
+    {
+        $incoming = $this->checkoutProductIds($meta);
+        if ($incoming === []) {
+            return;
+        }
+
+        $current = is_array($event->meta) ? $event->meta : [];
+        $checkouts = is_array($current['checkouts'] ?? null) ? $current['checkouts'] : [];
+        $checkouts[] = [
+            'occurred_at' => $occurredAt->toIso8601String(),
+            'product_ids' => $incoming,
+        ];
+        $merged = array_values(array_unique(array_merge($this->checkoutProductIds($current), $incoming)));
+        $current['product_ids'] = $merged;
+        $current['checkouts'] = $checkouts;
+        $event->forceFill(['meta' => $current])->save();
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $meta
+     * @return list<string>
+     */
+    private function checkoutProductIds(?array $meta): array
+    {
+        $meta = $meta ?? [];
+        $ids = [];
+        foreach (['product_ids', 'products'] as $key) {
+            if (! isset($meta[$key]) || ! is_array($meta[$key])) {
+                continue;
+            }
+            foreach ($meta[$key] as $item) {
+                $id = is_array($item) ? (string) ($item['product_id'] ?? '') : (string) $item;
+                if ($id !== '') {
+                    $ids[] = $id;
+                }
+            }
+        }
+
+        return array_values(array_unique($ids));
     }
 
     public function recordActivityPause(TrackingSession $session, Carbon $pausedAt): void

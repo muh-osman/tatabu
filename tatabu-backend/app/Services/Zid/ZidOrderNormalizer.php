@@ -63,7 +63,7 @@ class ZidOrderNormalizer
                 continue;
             }
 
-            $externalId = (string) ($product['id'] ?? $product['parent_id'] ?? '');
+            $externalId = (string) ($product['product_id'] ?? $product['id'] ?? $product['parent_id'] ?? '');
             if ($externalId === '') {
                 continue;
             }

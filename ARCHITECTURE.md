@@ -81,7 +81,7 @@
 | `scroll_50` | تمرير 50% من الصفحة |
 | `whatsapp_click` | نقرة على رابط واتساب |
 | `add_to_cart` | نقرة إضافة للسلة |
-| `checkout_reached` | صفحة checkout/cart/payment |
+| `checkout_reached` | مسار checkout أو payment، مع `product_ids` عند توفر سلة الدفع. صفحة السلة لا ترسل هذا الحدث |
 | `purchase` | صفحة thank-you + `salla_order_id` إن وُجد |
 | `session_end` | إغلاق/إخفاء التبويب |
 
@@ -140,7 +140,7 @@ Visitor ──► TrackingSession(s) ──► PageViews + EventLogs
 | النوع | الأحداث | الغرض |
 |-------|---------|--------|
 | App Events | `app.store.authorize`, `app.installed`, `app.uninstalled` | OAuth + حالة المتجر |
-| Store Events | `order.created`, `order.updated` | حفظ/تحديث الطلبات + الربط |
+| Store Events | `order.created`, `order.updated`, `product.created`, `product.updated`, `product.deleted`, `product.available`, `product.quantity.low` | حفظ/تحديث الطلبات والمنتجات + الربط |
 
 **Endpoint:** `POST /api/webhooks/salla` — تحقق من التوقيع + Queue للمعالجة.
 
@@ -224,7 +224,7 @@ WooCommerce ما زال غير موصول. نقل كل استعلامات سلة
 1. **لا Fingerprint** — بلا Customer ID مؤكد يبقى الجهاز زائراً مستقلاً؛ incognito = زائر جديد. بعد ربط الحساب تُحسب أجهزة الحساب نفسه زائراً فريداً واحداً.
 2. **إسناد المبيعات** لأول مصدر معروف بلا حد زمني. حملات TikTok تُربط بمعرفات الإعلان الموثقة أو برابط تتبع مربوط، لا بمسار الصفحة وحده.
 3. **الطلبات** لا تأتي من الزيارات — فقط من webhooks.
-4. **Cron:** `RefreshSallaTokenJob` + `queue:work` على Hostinger.
+4. **Cron:** `schedule:run` كل دقيقة: تجديد التوكن، `queue:work`، مزامنة طلبات سلة وزد كل خمس دقائق، ومزامنة الكتالوج يومياً.
 5. **متجر seed** (`salla_store_id=0`) للتطوير فقط — لا يظهر في production dashboard.
 
 ---

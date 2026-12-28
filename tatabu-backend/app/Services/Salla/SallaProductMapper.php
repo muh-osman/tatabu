@@ -52,10 +52,10 @@ class SallaProductMapper
             if (! $this->hasPrice($payload)) {
                 unset($attributes['price']);
             }
-            if (! array_key_exists('quantity', $payload) && ! array_key_exists('unlimited_quantity', $payload)) {
+            if (! $this->hasConfirmedInventory($payload)) {
                 unset($attributes['inventory_quantity'], $attributes['inventory_infinite']);
             }
-            if ($status === null && ! array_key_exists('status', $payload) && ! array_key_exists('is_available', $payload)) {
+            if ($status === null && (! $this->hasConfirmedStatus($payload) || ($attributes['status'] ?? '') === 'unknown')) {
                 unset($attributes['status']);
             }
             if (! array_key_exists('description', $payload)) {
@@ -163,6 +163,28 @@ class SallaProductMapper
         }
 
         return ['quantity' => null, 'infinite' => false];
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function hasConfirmedInventory(array $payload): bool
+    {
+        if (($payload['unlimited_quantity'] ?? false) === true) {
+            return true;
+        }
+
+        return array_key_exists('quantity', $payload) && is_numeric($payload['quantity']);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function hasConfirmedStatus(array $payload): bool
+    {
+        return array_key_exists('status', $payload)
+            && $payload['status'] !== null
+            && $payload['status'] !== '';
     }
 
     /**

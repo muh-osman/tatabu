@@ -153,24 +153,29 @@ class ProductInsightRules
         $bounce = $this->number($row['recent_bounce'] ?? null);
         $trend = $this->number($row['trend'] ?? null);
         $visitTrend = $this->number($row['visit_trend'] ?? null);
-        $covered = (bool) ($row['tracking_covered'] ?? true);
+        $covered = (bool) ($row['tracking_covered'] ?? false);
+        $ordersChange = (bool) ($row['orders_change_covered'] ?? $row['change_covered'] ?? false);
+        $behaviorTracking = (bool) ($row['behavior_tracking_covered'] ?? false);
+        $behaviorOrders = (bool) ($row['behavior_orders_covered'] ?? false);
+        $interestOrders = (bool) ($row['interest_orders_covered'] ?? false);
+        $catalogReady = (bool) ($row['catalog_ready'] ?? true);
 
         return match ($key) {
-            'count' => $published,
+            'count' => $catalogReady && $published,
             'categories' => false,
-            'empty' => $published && $stockOut,
-            'out' => $stockOut && (int) ($row['interest_count'] ?? 0) >= $rules['interest'],
-            'hidden' => ($row['status'] ?? '') === 'unpublished' && $inStock,
+            'empty' => $catalogReady && $published && $stockOut,
+            'out' => $interestOrders && $stockOut && (int) ($row['interest_count'] ?? 0) >= $rules['interest'],
+            'hidden' => $catalogReady && ($row['status'] ?? '') === 'unpublished' && $inStock,
             'noview' => $covered && $published && $inStock && (bool) ($row['published_long_enough'] ?? false) && (int) ($row['no_view_count'] ?? 0) === 0,
-            'lowconv' => $published && $visitors >= $rules['noSales'] && (int) ($row['recent_actual_quantity'] ?? 0) === 0,
-            'cart' => (int) ($row['recent_cart'] ?? 0) >= $rules['cart'] && (int) ($row['recent_actual_quantity'] ?? 0) === 0,
-            'up' => (bool) ($row['change_covered'] ?? false) && (int) ($row['prior_quantity'] ?? 0) >= $rules['minQty'] && $this->atLeast($trend, $rules['growth']),
-            'down' => (bool) ($row['change_covered'] ?? false) && (int) ($row['prior_quantity'] ?? 0) >= $rules['minQty'] && $this->atMost($trend, -$rules['decline']),
+            'lowconv' => $behaviorTracking && $behaviorOrders && $published && $visitors >= $rules['noSales'] && (int) ($row['recent_actual_quantity'] ?? 0) === 0,
+            'cart' => $behaviorTracking && $behaviorOrders && (int) ($row['recent_cart'] ?? 0) >= $rules['cart'] && (int) ($row['recent_actual_quantity'] ?? 0) === 0,
+            'up' => $ordersChange && (int) ($row['prior_quantity'] ?? 0) >= $rules['minQty'] && $this->atLeast($trend, $rules['growth']),
+            'down' => $ordersChange && (int) ($row['prior_quantity'] ?? 0) >= $rules['minQty'] && $this->atMost($trend, -$rules['decline']),
             'visup' => (bool) ($row['visit_change_covered'] ?? false) && (int) ($row['prior_visitors'] ?? 0) >= $rules['minVisits'] && $this->atLeast($visitTrend, $rules['visitGrowth']),
-            'high' => $published && $inStock && $visitors >= $rules['highMin'] && $this->atLeast($conv, $rules['highConv']),
-            'smallhigh' => $published && $inStock && $visitors >= $rules['smallMin'] && $visitors <= $rules['smallMax'] && $this->atLeast($conv, $rules['highConv']),
-            'weak' => $published && $inStock && $visitors >= $rules['lowMin'] && $this->below($conv, $rules['lowConv']),
-            'bounce' => (int) ($row['recent_sessions'] ?? 0) >= $rules['bounceMin'] && $this->atLeast($bounce, $rules['bounce']),
+            'high' => $behaviorTracking && $behaviorOrders && $published && $inStock && $visitors >= $rules['highMin'] && $this->atLeast($conv, $rules['highConv']),
+            'smallhigh' => $behaviorTracking && $behaviorOrders && $published && $inStock && $visitors >= $rules['smallMin'] && $visitors <= $rules['smallMax'] && $this->atLeast($conv, $rules['highConv']),
+            'weak' => $behaviorTracking && $behaviorOrders && $published && $inStock && $visitors >= $rules['lowMin'] && $this->below($conv, $rules['lowConv']),
+            'bounce' => $behaviorTracking && (int) ($row['recent_sessions'] ?? 0) >= $rules['bounceMin'] && $this->atLeast($bounce, $rules['bounce']),
             default => false,
         };
     }

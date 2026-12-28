@@ -2,32 +2,24 @@
 
 namespace App\Services\Salla;
 
-use App\Models\OrderItem;
+use App\Jobs\SyncSallaCatalogJob;
+use App\Jobs\SyncStoreOrdersJob;
 use App\Models\Store;
 
 class SallaPerformanceBootstrap
 {
-    public function __construct(
-        private readonly SallaCatalogSync $catalog,
-        private readonly SallaOrderSync $orders,
-    ) {}
-
     public function ensure(Store $store): void
     {
         if ($store->isZid() || $store->status !== 'active' || ! filled($store->access_token)) {
             return;
         }
 
-        if (! $store->products()->exists()) {
-            $this->catalog->syncQuietly($store);
+        if (! $store->products()->exists() && $store->catalog_sync_status !== 'complete') {
+            SyncSallaCatalogJob::dispatch($store->id);
         }
 
-        $hasItems = OrderItem::query()
-            ->whereIn('order_id', $store->orders()->select('orders.id'))
-            ->exists();
-
-        if ($store->orders()->exists() && ! $hasItems) {
-            $this->orders->syncQuietly($store);
+        if ($store->orders_sync_status !== 'complete') {
+            SyncStoreOrdersJob::dispatch($store->id);
         }
     }
 }

@@ -19,6 +19,7 @@
 فعّل على الأقل:
 
 - Orders (قراءة)
+- Products (قراءة)
 - Webhooks
 - Snippets
 - Store info / Settings
@@ -50,11 +51,16 @@
 
 - `order.created`
 - `order.updated`
+- `product.created`
+- `product.updated`
+- `product.deleted`
+- `product.available`
+- `product.quantity.low`
 
 **كيف تضيفها في Partners Portal:**
 1. Webhooks/Notifications → أضف URL
 2. **Add Events** → اختر **App Events** وأضف الثلاثة أعلاه
-3. **Add Events** مرة أخرى → اختر **Store Events** → Order → `order.created` + `order.updated`
+3. **Add Events** مرة أخرى → اختر **Store Events** → Order → `order.created` + `order.updated`، ثم Products → `product.created` و`product.updated` و`product.deleted` و`product.available` و`product.quantity.low`
 
 > عند **Install App** على المتجر التجريبي، يجب أن يصل webhook `app.store.authorize` تلقائياً (حتى بدون اختيار Store Events).
 
@@ -157,3 +163,5 @@ FRONTEND_URL=https://tatabu.io
 ```bash
 /bin/bash -c "cd /home/USER/domains/dashboard.tatabu.io && /opt/alt/php82/usr/bin/php artisan schedule:run >> /dev/null 2>&1"
 ```
+
+الأمر نفسه يشغّل `salla:sync-orders` كل خمس دقائق و`stores:sync-catalogs` يومياً.

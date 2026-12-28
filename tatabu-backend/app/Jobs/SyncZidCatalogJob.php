@@ -11,7 +11,17 @@ class SyncZidCatalogJob implements ShouldQueue
 {
     use Queueable;
 
+    public int $tries = 3;
+
     public function __construct(public int $storeId) {}
+
+    /**
+     * @return list<int>
+     */
+    public function backoff(): array
+    {
+        return [30, 120, 300];
+    }
 
     public function handle(ZidCatalogSync $catalog): void
     {

@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { ProductsCopy } from '@/lib/i18n/dashboardCopy'
 import { CARD_KINDS, CARD_ORDER, cardValue } from '@/lib/productInsights'
-import type { ProductPerformanceRow } from '@/lib/api'
+import type { CardAvailability, ProductPerformanceRow } from '@/lib/api'
 import type { PublicLang } from '@/lib/publicLang'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -27,6 +27,7 @@ export function InsightCards({
   selected,
   copy,
   lang,
+  availability,
   onSelect,
   onHelp,
 }: {
@@ -36,6 +37,7 @@ export function InsightCards({
   selected: string
   copy: ProductsCopy
   lang: PublicLang
+  availability?: CardAvailability
   onSelect: (card: string) => void
   onHelp: (card: string) => void
 }) {
@@ -66,7 +68,12 @@ export function InsightCards({
           {visible.map((card) => {
             const meta = copy.cards[card]
             const source = card === 'count' || card === 'categories' ? storeRows : rows
-            const value = cardValue(card, source, categoryCount)
+            const value = cardValue(card, source, categoryCount, availability)
+            const ready = availability?.[card]?.ready !== false
+            const reason = availability?.[card]?.reason
+            const hint = !ready
+              ? (reason === 'orders_pending' ? copy.syncingOrders : copy.collectingTracking)
+              : meta.hint
             const active = selected === card
             const kind = CARD_KINDS[card]
             return (
@@ -76,13 +83,13 @@ export function InsightCards({
               >
                 <CardContent className="px-5 py-4">
                   <div className="flex items-start justify-between gap-2">
-                    <button type="button" className="min-w-0 flex-1 cursor-pointer text-start" aria-pressed={active} onClick={() => onSelect(card)}>
+                    <button type="button" className="min-w-0 flex-1 cursor-pointer text-start" aria-pressed={active} onClick={() => { if (ready) onSelect(card) }}>
                       <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${KIND_BADGE[kind]}`}>{copy[kind]}</span>
                       <span className="mt-1 flex min-h-10 items-start text-sm font-medium leading-5">{meta.label}</span>
                       <strong className="mt-1 block text-2xl font-semibold tabular-nums tracking-tight">
                         {value == null ? '—' : formatNumber(value)}
                       </strong>
-                      <span className="mt-1 block text-xs text-[var(--color-muted-foreground)]">{meta.hint}</span>
+                      <span className="mt-1 block text-xs text-[var(--color-muted-foreground)]">{hint}</span>
                     </button>
                     <button
                       type="button"

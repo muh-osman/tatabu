@@ -19,6 +19,12 @@ class StoreFactory extends Factory
             'name' => fake()->company(),
             'domain' => 'https://'.fake()->domainName(),
             'status' => 'active',
+            'catalog_synced_at' => now(),
+            'catalog_sync_status' => 'complete',
+            'tracking_started_at' => now()->subDays(90),
+            'orders_coverage_from' => now()->subDays(90),
+            'orders_coverage_to' => now(),
+            'orders_sync_status' => 'complete',
         ];
     }
 

@@ -132,6 +132,8 @@ class SallaProductPerformanceTest extends TestCase
             'access_token' => 'salla-token',
             'refresh_token' => 'salla-refresh',
             'token_expires_at' => now()->addDays(10),
+            'catalog_synced_at' => null,
+            'catalog_sync_status' => null,
         ]);
         $store->users()->attach($user);
 
@@ -148,6 +150,10 @@ class SallaProductPerformanceTest extends TestCase
                     'description' => '<p>وصف</p>',
                     'url' => 'https://salla.sa/demo/car/p55',
                 ]],
+                'pagination' => ['currentPage' => 1, 'totalPages' => 1],
+            ]),
+            'api.salla.dev/admin/v2/categories*' => Http::response([
+                'data' => [['id' => 1, 'name' => 'ألعاب']],
                 'pagination' => ['currentPage' => 1, 'totalPages' => 1],
             ]),
         ]);

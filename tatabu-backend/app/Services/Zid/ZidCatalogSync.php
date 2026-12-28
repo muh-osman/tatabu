@@ -4,6 +4,7 @@ namespace App\Services\Zid;
 
 use App\Models\Store;
 use App\Services\Catalog\ProductCategorySync;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
 class ZidCatalogSync
@@ -16,8 +17,23 @@ class ZidCatalogSync
 
     public function sync(Store $store): int
     {
+        $lock = Cache::lock('catalog-sync:'.$store->id, 180);
+        if (! $lock->get()) {
+            return 0;
+        }
+
+        try {
+            return $this->syncLocked($store);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function syncLocked(Store $store): int
+    {
         $page = 1;
         $saved = 0;
+        $productsComplete = false;
 
         do {
             $body = $this->client->get($store, 'products/', [
@@ -29,6 +45,7 @@ class ZidCatalogSync
 
             $results = $body['results'] ?? [];
             if (! is_array($results) || $results === []) {
+                $productsComplete = true;
                 break;
             }
 
@@ -43,34 +60,94 @@ class ZidCatalogSync
             }
 
             $next = $body['next'] ?? null;
+            if (! $next) {
+                $productsComplete = true;
+                break;
+            }
             $page++;
-        } while ($next && $page <= 100);
+        } while ($page <= 100);
 
-        $this->syncCategories($store);
+        if (! $productsComplete) {
+            $this->markIncomplete($store, 'partial', 'catalog page cap');
+
+            return $saved;
+        }
+
+        $categoryResult = $this->syncCategories($store);
+        if (! $categoryResult['complete']) {
+            $this->markIncomplete($store, 'partial', $categoryResult['error'] ?? 'categories incomplete');
+
+            return $saved;
+        }
+
+        $this->categories->pruneMissing($store, $categoryResult['ids']);
         $store->forceFill([
             'catalog_synced_at' => now(),
             'catalog_sync_error' => null,
+            'catalog_sync_status' => 'complete',
         ])->save();
 
         return $saved;
     }
 
-    private function syncCategories(Store $store): void
+    /**
+     * @return array{complete: bool, ids: list<string>, error: ?string}
+     */
+    private function syncCategories(Store $store): array
     {
+        $lastError = 'categories unavailable';
+
         foreach (['managers/store/categories', 'categories/'] as $path) {
             try {
-                $body = $this->client->get($store, $path);
-            } catch (ZidApiException) {
-                continue;
-            }
-
-            $rows = $body['results'] ?? $body['categories'] ?? $body['data'] ?? [];
-            if (is_array($rows) && $rows !== []) {
-                $this->categories->syncStoreList($store, array_values($rows));
-
-                return;
+                return $this->syncCategoryPath($store, $path);
+            } catch (ZidApiException $e) {
+                $lastError = $e->getMessage();
             }
         }
+
+        return ['complete' => false, 'ids' => [], 'error' => $lastError];
+    }
+
+    /**
+     * @return array{complete: bool, ids: list<string>, error: ?string}
+     */
+    private function syncCategoryPath(Store $store, string $path): array
+    {
+        $page = 1;
+        $ids = [];
+        $sawRows = false;
+
+        do {
+            $body = $this->client->get($store, $path, [
+                'page' => $page,
+                'page_size' => 50,
+            ]);
+            $rows = $body['results'] ?? $body['categories'] ?? $body['data'] ?? [];
+            if (! is_array($rows) || $rows === []) {
+                if ($page === 1) {
+                    return ['complete' => true, 'ids' => [], 'error' => null];
+                }
+
+                return ['complete' => true, 'ids' => $ids, 'error' => null];
+            }
+
+            $sawRows = true;
+            $this->categories->syncStoreList($store, array_values($rows));
+            foreach ($rows as $row) {
+                if (is_array($row) && isset($row['id'])) {
+                    $ids[] = (string) $row['id'];
+                }
+            }
+
+            $next = $body['next'] ?? null;
+            $lastPage = (int) ($body['pagination']['last_page'] ?? $body['last_page'] ?? 0);
+            if (! $next && ($lastPage === 0 || $page >= $lastPage)) {
+                return ['complete' => true, 'ids' => $ids, 'error' => null];
+            }
+            $page++;
+        } while ($page <= 100);
+
+        return ['complete' => false, 'ids' => $ids, 'error' => $sawRows ? 'categories page cap' : 'categories incomplete'];
     }
 
     public function syncQuietly(Store $store): void
@@ -78,11 +155,19 @@ class ZidCatalogSync
         try {
             $this->sync($store);
         } catch (ZidApiException $e) {
-            $store->forceFill(['catalog_sync_error' => mb_substr($e->getMessage(), 0, 500)])->save();
+            $this->markIncomplete($store, 'failed', mb_substr($e->getMessage(), 0, 500));
             Log::warning('zid.catalog.sync_failed', [
                 'store_id' => $store->id,
                 'message' => $e->getMessage(),
             ]);
         }
+    }
+
+    private function markIncomplete(Store $store, string $status, string $error): void
+    {
+        $store->forceFill([
+            'catalog_sync_status' => $status,
+            'catalog_sync_error' => mb_substr($error, 0, 500),
+        ])->save();
     }
 }

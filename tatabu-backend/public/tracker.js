@@ -303,6 +303,7 @@
     if (!payload.url) payload.url = location.href;
     var key = type;
     if (type === 'add_to_cart' && payload.product_id) key = type + ':' + payload.product_id;
+    if (type === 'checkout_reached' && payload.product_ids && payload.product_ids.length) key = type + ':products';
     if ((type === 'scroll_50' || type === 'whatsapp_click') && payload.url) key = type + ':' + payload.url;
     if (sentEvents[key]) return;
     sentEvents[key] = true;
@@ -383,6 +384,7 @@
 
   function bindSallaStorefront() {
     var tries = 0;
+    var checkoutBound = false;
     var timer = setInterval(function () {
       tries += 1;
       var salla = window.salla;
@@ -398,6 +400,16 @@
           var product = payload && (payload.product || (payload.data && payload.data.product) || payload);
           var id = product && (product.id || product.product_id);
           if (id) trackEvent('add_to_cart', { product_id: String(id) });
+        });
+      }
+      if (!checkoutBound && salla && salla.event && typeof salla.event.on === 'function') {
+        checkoutBound = true;
+        ['checkout.started', 'checkout::started', 'Checkout Started'].forEach(function (name) {
+          try {
+            salla.event.on(name, function (payload) {
+              trackCheckout(sallaCartProductIds(payload));
+            });
+          } catch (e) {}
         });
       }
       if ((salla && salla.event) || tries > 20) clearInterval(timer);
@@ -417,6 +429,53 @@
     });
   }
 
+  function cartProductIds(list) {
+    var ids = [];
+    if (!list || !list.length) return ids;
+    for (var i = 0; i < list.length; i += 1) {
+      var item = list[i] || {};
+      var id = item.product_id || (item.product && item.product.id) || null;
+      if (id) ids.push(String(id));
+    }
+    return ids;
+  }
+
+  function zidCartProductIds(detail) {
+    detail = detail || {};
+    var cart = detail.cart || detail;
+    return cartProductIds(cart.products || cart.items || []);
+  }
+
+  function sallaCartProductIds(payload) {
+    var data = payload && (payload.data || payload.cart || payload);
+    if (!data) return [];
+    return cartProductIds(data.products || data.items || (data.cart && (data.cart.items || data.cart.products)) || []);
+  }
+
+  function trackCheckout(productIds) {
+    var meta = {};
+    if (productIds && productIds.length) meta.product_ids = productIds;
+    trackEvent('checkout_reached', meta);
+    if ((!productIds || !productIds.length) && platform !== 'zid') {
+      readSallaCart(function (ids) {
+        if (ids.length) trackEvent('checkout_reached', { product_ids: ids });
+      });
+    }
+  }
+
+  function readSallaCart(done) {
+    try {
+      var salla = window.salla;
+      if (salla && salla.cart && typeof salla.cart.details === 'function') {
+        Promise.resolve(salla.cart.details()).then(function (cart) {
+          done(sallaCartProductIds(cart));
+        }).catch(function () { done([]); });
+        return;
+      }
+    } catch (e) {}
+    done([]);
+  }
+
   function trackCurrentPage() {
     if (location.href === lastTrackedUrl) return;
     lastTrackedUrl = location.href;
@@ -429,7 +488,7 @@
     if (platform === 'zid' && !zidProductId()) setTimeout(trackZidProductPage, 600);
     trackSallaProductPage();
     if (platform !== 'zid' && !sallaProductId()) setTimeout(trackSallaProductPage, 600);
-    if (isCheckoutPage()) trackEvent('checkout_reached');
+    if (isCheckoutPage()) trackCheckout();
     if (isThankYouPage()) {
       var orderId = extractOrderId();
       var purchaseMeta = { salla_order_id: orderId, order_id: orderId, url: location.href };
@@ -476,7 +535,7 @@
       return;
     }
     if (type === 'startCheckout' || type === 'start_checkout') {
-      trackEvent('checkout_reached');
+      trackCheckout(zidCartProductIds(detail));
       return;
     }
     if (type === 'purchase') {

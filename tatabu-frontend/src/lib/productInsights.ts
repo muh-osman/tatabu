@@ -111,7 +111,7 @@ export function applyProductFilters(
   rows: ProductPerformanceRow[],
   search: string,
   _stock: 'all' | 'in' | 'out' = 'all',
-  category = '',
+  categoryId: number | null = null,
 ) {
   const query = search.trim().toLowerCase()
   return rows.filter((row) => {
@@ -119,18 +119,29 @@ export function applyProductFilters(
       const haystack = [row.name, row.sku, row.url, ...(row.category_names ?? [])].filter(Boolean).join(' ').toLowerCase()
       if (!haystack.includes(query)) return false
     }
-    if (category && !(row.category_names ?? [row.category_name]).includes(category)) return false
+    if (categoryId != null && !(row.category_ids ?? []).includes(categoryId)) return false
     return true
   })
 }
 
-export function rowsForCard(rows: ProductPerformanceRow[], card: string) {
+export function rowsForCard(
+  rows: ProductPerformanceRow[],
+  card: string,
+  availability?: Record<string, { ready: boolean }>,
+) {
+  if (card && availability?.[card] && !availability[card].ready) return []
   if (!card || card === 'categories') return rows
   if (card === 'count') return rows.filter((row) => row.published)
   return rows.filter((row) => row.matches.includes(card))
 }
 
-export function cardValue(card: string, rows: ProductPerformanceRow[], categoryCount: number): number | null {
+export function cardValue(
+  card: string,
+  rows: ProductPerformanceRow[],
+  categoryCount: number,
+  availability?: Record<string, { ready: boolean }>,
+): number | null {
+  if (availability?.[card] && !availability[card].ready) return null
   if (card === 'categories') return categoryCount
   if (card === 'count') return rows.filter((row) => row.published).length
   return rows.filter((row) => row.matches.includes(card)).length

@@ -242,6 +242,7 @@ class ZidOAuthService
         }
 
         SyncZidCatalogJob::dispatch($store->id);
+        \App\Jobs\SyncStoreOrdersJob::dispatch($store->id);
     }
 
     protected function redirectUri(): string

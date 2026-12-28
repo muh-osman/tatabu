@@ -28,15 +28,17 @@ class ProductsController extends Controller
         [$from, $to, $soldDays] = $this->bounds($request);
 
         $rows = $this->performance->forStore($store, $from, $to, $soldDays);
+        $rules = $this->insights->normalize($store->product_insight_rules);
 
         return response()->json([
             'data' => array_map(function (array $row) {
-                unset($row['visitor_ids'], $row['buyer_ids']);
+                unset($row['visitor_ids'], $row['buyer_ids'], $row['converted_visitor_ids']);
 
                 return $row;
             }, $rows),
             'categories' => $this->performance->categories($store, $from, $to, $soldDays, $rows),
-            'rules' => $this->insights->normalize($store->product_insight_rules),
+            'rules' => $rules,
+            'card_availability' => app(\App\Services\Zid\ProductDataCoverage::class)->cardAvailability($store, $rules),
             'from' => $from->toDateString(),
             'to' => $to->toDateString(),
             'sold_days' => $soldDays,
@@ -109,6 +111,8 @@ class ProductsController extends Controller
         $store = $this->resolveStore($request);
         if (! $store->isZid()) {
             app(SallaPerformanceBootstrap::class)->ensure($store);
+        } elseif ($store->orders_sync_status !== 'complete') {
+            \App\Jobs\SyncStoreOrdersJob::dispatch($store->id);
         }
 
         return $store;

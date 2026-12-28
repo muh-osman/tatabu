@@ -25,10 +25,11 @@ class SyncZidOrdersCommand extends Command
         $total = 0;
 
         foreach ($query->get() as $store) {
-            $result = $sync->syncStore($store);
-            $total += $result['imported'];
+            $sync->ensureCoverage($store);
+            $store->refresh();
+            $result = ['imported' => 0, 'seen' => 0, 'updated' => 0];
             $this->info(
-                "store {$store->id} ({$store->name}): seen {$result['seen']}, imported {$result['imported']}, updated {$result['updated']}"
+                "store {$store->id} ({$store->name}): ".($store->orders_sync_error ?: ($store->orders_sync_status ?: 'ok'))
             );
         }
 

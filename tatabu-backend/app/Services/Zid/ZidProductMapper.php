@@ -53,10 +53,10 @@ class ZidProductMapper
             if (! $this->hasPrice($payload)) {
                 unset($attributes['price']);
             }
-            if (! $this->hasInventory($payload)) {
+            if (! $this->hasConfirmedInventory($payload)) {
                 unset($attributes['inventory_quantity'], $attributes['inventory_infinite']);
             }
-            if ($status === null && ! $this->hasStatus($payload)) {
+            if ($status === null && (! $this->hasStatus($payload) || $resolvedStatus === 'unknown')) {
                 unset($attributes['status']);
             }
             if (! array_key_exists('short_description', $payload) && ! array_key_exists('description', $payload)) {
@@ -300,6 +300,32 @@ class ZidProductMapper
         return array_key_exists('quantity', $payload)
             || array_key_exists('is_infinite', $payload)
             || is_array($payload['stocks'] ?? null);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function hasConfirmedInventory(array $payload): bool
+    {
+        if (($payload['is_infinite'] ?? false) === true) {
+            return true;
+        }
+
+        if (array_key_exists('quantity', $payload) && is_numeric($payload['quantity'])) {
+            return true;
+        }
+
+        if (! is_array($payload['stocks'] ?? null)) {
+            return false;
+        }
+
+        foreach ($payload['stocks'] as $stock) {
+            if (is_array($stock) && is_numeric($stock['available_quantity'] ?? null)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

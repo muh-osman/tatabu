@@ -48,6 +48,8 @@ class CollectController extends Controller
             return response()->json(['error' => 'Store not found'], 404);
         }
 
+        app(\App\Services\Zid\ProductDataCoverage::class)->markTrackingStarted($store, isset($validated['timestamp']) ? \Carbon\Carbon::parse($validated['timestamp']) : now());
+
         if (! $this->isAllowedOrigin($request, $store)) {
             return response()->json(['error' => 'Origin not allowed'], 403);
         }
