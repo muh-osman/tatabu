@@ -1,26 +1,32 @@
-import { useQuery } from '@tanstack/react-query'
-import { endOfMonth, format, startOfMonth, subDays, subMonths } from 'date-fns'
-import { ArrowLeft, ArrowRight } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
-import { analyticsPrefix, api, getSelectedStoreId, type TikTokCampaignRow } from '@/lib/api'
+import { analyticsPrefix, api, getSelectedStoreId, type TikTokCampaignRow, type TikTokCampaignSummary, type TikTokCurrency } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { cn, formatDateYmd, formatNumber, formatPercent } from '@/lib/utils'
+import { cn, formatDateYmd, formatNumber, formatPercent, formatRelativeAgo } from '@/lib/utils'
+import { addCalendarDays, analyticsToday, getVisitRange } from '@/lib/visitReportDates'
 import { getTikTokCopy, type TikTokCopy } from '@/lib/i18n/tiktokCopy'
 import { usePublicLang } from '@/lib/publicLang'
 
 type Level = 'campaign' | 'adgroup' | 'ad'
 
-const DEFAULT_COLS = ['status', 'spend', 'cpm', 'impressions', 'clicks', 'ctr', 'cpc', 'tiktokSales', 'sales']
-const TIKTOK_COLS = ['status', 'spend', 'cpm', 'impressions', 'clicks', 'ctr', 'cpc', 'tiktokCart', 'tiktokCheckout', 'tiktokOrders', 'tiktokConv', 'tiktokSales', 'tiktokCpa', 'tiktokRoas']
+const DEFAULT_COLS = ['status', 'spend', 'cpm', 'impressions', 'landingPageViews', 'lpvRate', 'lpvCost', 'tiktokSales', 'sales']
+const TIKTOK_COLS = ['status', 'spend', 'cpm', 'impressions', 'landingPageViews', 'lpvRate', 'lpvCost', 'tiktokCart', 'tiktokCheckout', 'tiktokOrders', 'tiktokConv', 'tiktokSales', 'tiktokCpa', 'tiktokRoas']
 const TATABU_COLS = ['unique', 'engagement', 'bounceRate', 'stayed10', 'scroll50', 'whatsapp', 'cart', 'checkout', 'buyers', 'orders', 'conv', 'sales', 'cpa', 'roas']
 const PAGE_SIZES = [10, 25, 50, 100]
+const LEGACY_COLS: Record<string, string> = { clicks: 'landingPageViews', ctr: 'lpvRate', cpc: 'lpvCost' }
+const SORTABLE = new Set([...TIKTOK_COLS, ...TATABU_COLS].filter((key) => key !== 'status'))
 
 function colsKey(level: Level) {
-  return `tatabu.campaign.cols.v9.${level}.${getSelectedStoreId() ?? 'default'}`
+  return `tatabu.campaign.cols.v10.${level}.${getSelectedStoreId() ?? 'default'}`
+}
+
+function listStateKey() {
+  return `tatabu.campaign.list.${getSelectedStoreId() ?? 'default'}`
 }
 
 function journeyPrefix() {
@@ -33,14 +39,18 @@ function journeyPrefix() {
   return analyticsPrefix()
 }
 
+function migrateCols(keys: string[]) {
+  return keys.map((key) => LEGACY_COLS[key] ?? key)
+}
+
 function readCols(level: Level) {
   try {
-    const raw = localStorage.getItem(colsKey(level))
+    const raw = localStorage.getItem(colsKey(level)) ?? localStorage.getItem(`tatabu.campaign.cols.v9.${level}.${getSelectedStoreId() ?? 'default'}`)
     const parsed = raw ? (JSON.parse(raw) as unknown) : null
     if (!Array.isArray(parsed)) return DEFAULT_COLS
     const allowed = [...TIKTOK_COLS, ...TATABU_COLS]
-    const next = parsed.filter((key): key is string => typeof key === 'string' && allowed.includes(key))
-    return next.length ? next : DEFAULT_COLS
+    const next = migrateCols(parsed.filter((key): key is string => typeof key === 'string')).filter((key) => allowed.includes(key))
+    return next.length ? Array.from(new Set(next)) : DEFAULT_COLS
   } catch {
     return DEFAULT_COLS
   }
@@ -52,6 +62,7 @@ function getPresets(t: TikTokCopy) {
     { value: 'yesterday', label: t.presetYesterday },
     { value: 'month', label: t.presetMonth },
     { value: 'last_month', label: t.presetLastMonth },
+    { value: '7days', label: t.preset7days },
     { value: '30days', label: t.preset30days },
     { value: 'all', label: t.presetAll },
     { value: 'custom', label: t.presetCustom },
@@ -59,35 +70,23 @@ function getPresets(t: TikTokCopy) {
 }
 
 function getRange(preset: string, from: string, to: string) {
-  const now = new Date()
-  if (preset === 'today') {
-    const day = format(now, 'yyyy-MM-dd')
-    return { from: day, to: day }
+  if (preset === '7days') {
+    const today = analyticsToday()
+    return { from: addCalendarDays(today, -6), to: today }
   }
-  if (preset === 'yesterday') {
-    const day = format(subDays(now, 1), 'yyyy-MM-dd')
-    return { from: day, to: day }
-  }
-  if (preset === 'month') {
-    return { from: format(startOfMonth(now), 'yyyy-MM-dd'), to: format(now, 'yyyy-MM-dd') }
-  }
-  if (preset === 'last_month') {
-    const last = subMonths(now, 1)
-    return { from: format(startOfMonth(last), 'yyyy-MM-dd'), to: format(endOfMonth(last), 'yyyy-MM-dd') }
-  }
-  if (preset === '30days') {
-    return { from: format(subDays(now, 30), 'yyyy-MM-dd'), to: format(now, 'yyyy-MM-dd') }
-  }
-  if (preset === 'all') {
-    return { from: '2012-01-01', to: format(now, 'yyyy-MM-dd') }
-  }
-  return { from, to }
+  return getVisitRange(preset, from, to)
 }
 
-function money(value?: number | null, digits = 0) {
+function money(value: number | null | undefined, currency: string | null | undefined, digits = 0) {
   if (value == null || !Number.isFinite(value)) return '—'
-  if (digits > 0) return `${value.toFixed(digits)} ر.س`
-  return `${formatNumber(Math.round(value))} ر.س`
+  const amount = digits > 0 ? value.toFixed(digits) : formatNumber(Math.round(value))
+  if (!currency || currency === 'SAR') return `${amount} ر.س`
+  return `${amount} ${currency}`
+}
+
+function countValue(value?: number | null) {
+  if (value == null || !Number.isFinite(value)) return '—'
+  return formatNumber(value)
 }
 
 function statusText(row: Pick<TikTokCampaignRow, 'status_key'>, t: TikTokCopy) {
@@ -106,62 +105,69 @@ function ratio(value?: number | null) {
   return `${value.toFixed(2)}x`
 }
 
-function cellValue(row: TikTokCampaignRow, key: string, t: TikTokCopy) {
+function cellValue(row: TikTokCampaignRow, key: string, t: TikTokCopy, currency?: TikTokCurrency) {
+  const adCurrency = currency?.advertiser
+  const storeCurrency = currency?.store
   switch (key) {
     case 'status':
       return statusText(row, t)
     case 'spend':
-      return money(row.tiktok.spend)
+      return money(row.tiktok.spend, adCurrency)
     case 'cpm':
-      return money(row.tiktok.cpm, 1)
+      return money(row.tiktok.cpm, adCurrency, 1)
     case 'impressions':
-      return row.tiktok.impressions == null ? '—' : formatNumber(row.tiktok.impressions)
+      return countValue(row.tiktok.impressions)
+    case 'landingPageViews':
     case 'clicks':
-      return row.tiktok.clicks == null ? '—' : formatNumber(row.tiktok.clicks)
+      return countValue(row.tiktok.landing_page_views)
+    case 'lpvRate':
     case 'ctr':
-      return row.tiktok.ctr == null ? '—' : `${decimal(row.tiktok.ctr, 2)}%`
+      return row.tiktok.landing_page_view_rate == null ? '—' : `${decimal(row.tiktok.landing_page_view_rate, 2)}%`
+    case 'lpvCost':
     case 'cpc':
-      return money(row.tiktok.cpc, 1)
+      return money(row.tiktok.cost_per_landing_page_view, adCurrency, 1)
     case 'tiktokCart':
-      return row.tiktok.add_to_cart == null ? '—' : formatNumber(row.tiktok.add_to_cart)
+      return countValue(row.tiktok.add_to_cart)
     case 'tiktokCheckout':
-      return row.tiktok.initiate_checkout == null ? '—' : formatNumber(row.tiktok.initiate_checkout)
+      return countValue(row.tiktok.initiate_checkout)
     case 'tiktokOrders':
-      return row.tiktok.complete_payment == null ? '—' : formatNumber(row.tiktok.complete_payment)
+      return countValue(row.tiktok.complete_payment)
     case 'tiktokConv':
-      return row.tiktok.conversion_rate == null ? '—' : `${decimal(row.tiktok.conversion_rate, 2)}%`
+      return row.tiktok.tiktok_conversion_rate == null && row.tiktok.conversion_rate == null
+        ? '—'
+        : `${decimal(row.tiktok.tiktok_conversion_rate ?? row.tiktok.conversion_rate, 2)}%`
     case 'tiktokSales':
-      return money(row.tiktok.purchase_value)
+      return money(row.tiktok.purchase_value, adCurrency)
     case 'tiktokCpa':
-      return money(row.tiktok.cost_per_complete_payment)
+      return money(row.tiktok.cost_per_complete_payment, adCurrency)
     case 'tiktokRoas':
       return ratio(row.tiktok.roas)
     case 'unique':
-      return formatNumber(row.unique_visitors)
+      return countValue(row.unique_visitors)
     case 'engagement':
       return formatPercent(row.engaged_rate, 0)
     case 'bounceRate':
       return formatPercent(row.bounce_rate, 0)
     case 'stayed10':
-      return formatNumber(row.stayed_10s)
+      return countValue(row.stayed_10s_unique_visitors ?? row.stayed_10s)
     case 'scroll50':
-      return formatNumber(row.scroll_50)
+      return countValue(row.scroll_50_unique_visitors ?? row.scroll_50)
     case 'whatsapp':
-      return formatNumber(row.whatsapp_clicks)
+      return countValue(row.whatsapp_clicks)
     case 'cart':
-      return formatNumber(row.add_to_cart)
+      return countValue(row.add_to_cart)
     case 'checkout':
-      return formatNumber(row.checkout_reached)
+      return countValue(row.checkout_reached)
     case 'buyers':
-      return formatNumber(row.buyers)
+      return countValue(row.buyers)
     case 'orders':
-      return formatNumber(row.orders)
+      return countValue(row.orders)
     case 'conv':
       return row.conversion_rate == null ? '—' : `${decimal(row.conversion_rate, 2)}%`
     case 'sales':
-      return money(row.sales)
+      return money(row.sales, storeCurrency)
     case 'cpa':
-      return money(row.cpa)
+      return money(row.cpa, adCurrency)
     case 'roas':
       return ratio(row.roas)
     default:
@@ -169,83 +175,179 @@ function cellValue(row: TikTokCampaignRow, key: string, t: TikTokCopy) {
   }
 }
 
-function summaryValue(summary: Record<string, number | null> | undefined, key: string) {
+function summaryValue(summary: TikTokCampaignSummary | undefined, key: string, currency?: TikTokCurrency) {
   if (!summary) return '—'
-  if (['spend', 'cpm', 'cpc', 'purchase_value', 'sales', 'cpa'].includes(key)) {
-    const value = key === 'purchase_value' ? summary.purchase_value : summary[key]
-    return money(value ?? null, key === 'cpm' || key === 'cpc' ? 1 : 0)
+  const adCurrency = currency?.advertiser
+  const storeCurrency = currency?.store
+  switch (key) {
+    case 'spend':
+      return money(summary.spend, adCurrency)
+    case 'cpm':
+      return money(summary.cpm, adCurrency, 1)
+    case 'impressions':
+      return countValue(summary.impressions)
+    case 'landingPageViews':
+    case 'clicks':
+      return countValue(summary.landing_page_views)
+    case 'lpvRate':
+    case 'ctr':
+      return summary.landing_page_view_rate == null ? '—' : `${decimal(summary.landing_page_view_rate, 2)}%`
+    case 'lpvCost':
+    case 'cpc':
+      return money(summary.cost_per_landing_page_view, adCurrency, 1)
+    case 'tiktokCart':
+      return countValue(summary.tiktok_add_to_cart)
+    case 'tiktokCheckout':
+      return countValue(summary.tiktok_initiate_checkout)
+    case 'tiktokOrders':
+      return countValue(summary.complete_payment)
+    case 'tiktokConv':
+      return summary.tiktok_conversion_rate == null ? '—' : `${decimal(summary.tiktok_conversion_rate, 2)}%`
+    case 'tiktokSales':
+      return money(summary.purchase_value, adCurrency)
+    case 'tiktokCpa':
+      return money(summary.tiktok_cpa, adCurrency)
+    case 'tiktokRoas':
+      return ratio(summary.tiktok_roas)
+    case 'unique':
+      return countValue(summary.unique_visitors)
+    case 'engagement':
+      return formatPercent(summary.engaged_rate, 0)
+    case 'bounceRate':
+      return formatPercent(summary.bounce_rate, 0)
+    case 'stayed10':
+      return countValue(summary.stayed_10s_unique_visitors)
+    case 'scroll50':
+      return countValue(summary.scroll_50_unique_visitors)
+    case 'whatsapp':
+      return countValue(summary.whatsapp_clicks)
+    case 'cart':
+      return countValue(summary.add_to_cart)
+    case 'checkout':
+      return countValue(summary.checkout_reached)
+    case 'buyers':
+      return countValue(summary.buyers)
+    case 'orders':
+      return countValue(summary.orders)
+    case 'conv':
+      return summary.conversion_rate == null ? '—' : `${decimal(summary.conversion_rate, 2)}%`
+    case 'sales':
+      return money(summary.sales, storeCurrency)
+    case 'cpa':
+      return money(summary.cpa, adCurrency)
+    case 'roas':
+      return ratio(summary.roas)
+    default:
+      return '—'
   }
-  if (['ctr', 'conversion_rate'].includes(key) || key === 'tiktokConv' || key === 'conv') {
-    return summary.ctr == null && key === 'ctr' ? '—' : `${decimal((key === 'ctr' ? summary.ctr : summary.conversion_rate) ?? null, 2)}%`
+}
+
+function analyzeLabel(level: Level, t: TikTokCopy) {
+  if (level === 'ad') return t.analyzeAd
+  if (level === 'adgroup') return t.analyzeAdgroup
+  return t.analyzeCampaign
+}
+
+type ListState = {
+  preset: string
+  from: string
+  to: string
+  level: Level
+  status: string
+  search: string
+  campaignId: string
+  adgroupId: string
+  page: number
+  pageSize: number
+  sortBy: string
+  sortDir: 'asc' | 'desc'
+  comparing: boolean
+  selected: string[]
+}
+
+function readListState(): Partial<ListState> {
+  try {
+    const raw = sessionStorage.getItem(listStateKey())
+    return raw ? (JSON.parse(raw) as ListState) : {}
+  } catch {
+    return {}
   }
-  if (key === 'tiktokSales') return money(summary.purchase_value)
-  if (key === 'tiktokRoas') return ratio(summary.tiktok_roas)
-  if (key === 'roas') return ratio(summary.roas)
-  if (key === 'unique') return formatNumber(summary.unique_visitors)
-  if (key === 'buyers') return formatNumber(summary.buyers)
-  if (key === 'orders') return formatNumber(summary.orders)
-  if (key === 'impressions') return summary.impressions == null ? '—' : formatNumber(summary.impressions)
-  if (key === 'clicks') return summary.clicks == null ? '—' : formatNumber(summary.clicks)
-  return '—'
 }
 
 export function TikTokCampaignsPage() {
   const { lang } = usePublicLang()
   const t = getTikTokCopy(lang)
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const [searchParams] = useSearchParams()
-  const [preset, setPreset] = useState(searchParams.get('preset') || '30days')
-  const [from, setFrom] = useState(searchParams.get('from') || format(subDays(new Date(), 30), 'yyyy-MM-dd'))
-  const [to, setTo] = useState(searchParams.get('to') || format(new Date(), 'yyyy-MM-dd'))
-  const [level, setLevel] = useState<Level>((searchParams.get('level') as Level) || 'campaign')
-  const [status, setStatus] = useState(searchParams.get('status') || 'on')
-  const [search, setSearch] = useState('')
+  const restored = readListState()
+  const storeId = getSelectedStoreId() ?? 'default'
+  const [preset, setPreset] = useState(searchParams.get('preset') || restored.preset || '30days')
+  const [from, setFrom] = useState(searchParams.get('from') || restored.from || getRange('30days', '', '').from)
+  const [to, setTo] = useState(searchParams.get('to') || restored.to || getRange('30days', '', '').to)
+  const [level, setLevel] = useState<Level>((searchParams.get('level') as Level) || restored.level || 'campaign')
+  const [status, setStatus] = useState(searchParams.get('status') || restored.status || 'on')
+  const [search, setSearch] = useState(searchParams.get('q') || restored.search || '')
+  const [debouncedSearch, setDebouncedSearch] = useState(search)
   const [searchOpen, setSearchOpen] = useState(false)
-  const [campaignId, setCampaignId] = useState(searchParams.get('campaign_id') || '')
-  const [adgroupId, setAdgroupId] = useState(searchParams.get('adgroup_id') || '')
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(10)
+  const [campaignId, setCampaignId] = useState(searchParams.get('campaign_id') || restored.campaignId || '')
+  const [adgroupId, setAdgroupId] = useState(searchParams.get('adgroup_id') || restored.adgroupId || '')
+  const [page, setPage] = useState(Number(searchParams.get('page') || restored.page || 1))
+  const [pageSize, setPageSize] = useState(Number(searchParams.get('page_size') || restored.pageSize || 10))
+  const [sortBy, setSortBy] = useState(searchParams.get('sort_by') || restored.sortBy || 'spend')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>((searchParams.get('sort_dir') as 'asc' | 'desc') || restored.sortDir || 'desc')
   const [columnsOpen, setColumnsOpen] = useState(false)
   const [columns, setColumns] = useState<string[]>(() => readCols(level))
   const [compareMode, setCompareMode] = useState(false)
-  const [selected, setSelected] = useState<string[]>([])
-  const [comparing, setComparing] = useState(false)
+  const [selected, setSelected] = useState<string[]>(restored.selected ?? [])
+  const [comparing, setComparing] = useState(Boolean(restored.comparing))
+  const [exportError, setExportError] = useState('')
 
   const range = useMemo(() => getRange(preset, from, to), [preset, from, to])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 300)
+    return () => window.clearTimeout(timer)
+  }, [search])
 
   useEffect(() => {
     setColumns(readCols(level))
   }, [level])
 
+  useEffect(() => {
+    const state: ListState = { preset, from, to, level, status, search, campaignId, adgroupId, page, pageSize, sortBy, sortDir, comparing, selected }
+    sessionStorage.setItem(listStateKey(), JSON.stringify(state))
+  }, [preset, from, to, level, status, search, campaignId, adgroupId, page, pageSize, sortBy, sortDir, comparing, selected])
+
   const statusQuery = useQuery({
-    queryKey: ['tiktok-status'],
+    queryKey: ['tiktok-status', storeId],
     queryFn: () => api.tiktokStatus(),
   })
 
   const listQuery = useQuery({
-    queryKey: ['tiktok-campaigns', range, level, status, search, campaignId, adgroupId, page, pageSize, comparing, selected],
+    queryKey: ['tiktok-campaigns', storeId, statusQuery.data?.advertiser_id, statusQuery.data?.binding_version, range, preset, level, status, debouncedSearch, campaignId, adgroupId, page, pageSize, comparing, selected, sortBy, sortDir],
     queryFn: () =>
       api.tiktokCampaigns({
         from: range.from,
         to: range.to,
         preset,
         level,
-        status: search ? 'all' : status,
-        q: search,
+        status: debouncedSearch ? 'all' : status,
+        q: debouncedSearch,
         campaign_id: campaignId,
         adgroup_id: adgroupId,
         limit: pageSize,
         offset: (page - 1) * pageSize,
-        sort_by: 'spend',
-        sort_dir: 'desc',
+        sort_by: sortBy,
+        sort_dir: sortDir,
         ids: comparing ? selected.join(',') : '',
       }),
-    enabled: Boolean(statusQuery.data?.connected),
+    enabled: Boolean(statusQuery.data?.connected && statusQuery.data?.store_bound !== false),
   })
 
   const rows = listQuery.data?.data ?? []
   const suggestionsQuery = useQuery({
-    queryKey: ['tiktok-campaigns-suggest', range, level, campaignId, adgroupId, search],
+    queryKey: ['tiktok-campaigns-suggest', storeId, statusQuery.data?.advertiser_id, range, level, campaignId, adgroupId, debouncedSearch],
     queryFn: () =>
       api.tiktokCampaigns({
         from: range.from,
@@ -253,17 +355,27 @@ export function TikTokCampaignsPage() {
         preset,
         level,
         status: 'all',
-        q: search,
+        q: debouncedSearch,
         campaign_id: campaignId,
         adgroup_id: adgroupId,
         limit: 500,
         offset: 0,
-        sort_by: 'spend',
-        sort_dir: 'desc',
+        sort_by: sortBy,
+        sort_dir: sortDir,
       }),
-    enabled: Boolean(statusQuery.data?.connected) && searchOpen,
+    enabled: Boolean(statusQuery.data?.connected && statusQuery.data?.store_bound !== false) && searchOpen && debouncedSearch !== '',
   })
   const suggestions = suggestionsQuery.data?.data ?? []
+  const currency = listQuery.data?.currency
+  const syncing = statusQuery.data?.sync_status === 'pending' || listQuery.data?.sync?.status === 'pending'
+
+  const resyncMutation = useMutation({
+    mutationFn: () => api.tiktokCampaignResync({ from: range.from, to: range.to, preset }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['tiktok-campaigns'] })
+      queryClient.invalidateQueries({ queryKey: ['tiktok-status'] })
+    },
+  })
 
   function persistCols(next: string[]) {
     setColumns(next)
@@ -274,6 +386,17 @@ export function TikTokCampaignsPage() {
     persistCols(columns.includes(key) ? columns.filter((item) => item !== key) : [...columns, key])
   }
 
+  function toggleSort(key: string) {
+    if (!SORTABLE.has(key)) return
+    if (sortBy === key) {
+      setSortDir((current) => (current === 'desc' ? 'asc' : 'desc'))
+    } else {
+      setSortBy(key)
+      setSortDir('desc')
+    }
+    setPage(1)
+  }
+
   function openLevel(next: Level, row?: TikTokCampaignRow) {
     setLevel(next)
     setPage(1)
@@ -282,15 +405,15 @@ export function TikTokCampaignsPage() {
     if (row?.level === 'campaign') {
       setCampaignId(row.id)
       setAdgroupId('')
+      return
     }
     if (row?.level === 'adgroup') {
       setAdgroupId(row.id)
       setCampaignId(row.campaign_id || campaignId)
+      return
     }
-    if (next === 'campaign') {
-      setCampaignId('')
-      setAdgroupId('')
-    }
+    setCampaignId('')
+    setAdgroupId('')
   }
 
   function openReport(row: TikTokCampaignRow) {
@@ -305,27 +428,45 @@ export function TikTokCampaignsPage() {
   }
 
   async function exportRows() {
-    const blob = await api.tiktokCampaignExport({
-      from: range.from,
-      to: range.to,
-      preset,
-      level,
-      status,
-      q: search,
-      campaign_id: campaignId,
-      adgroup_id: adgroupId,
-      ids: comparing ? selected.join(',') : '',
-      columns: columns.join(','),
-    })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'campaigns.xlsx'
-    link.click()
-    URL.revokeObjectURL(url)
+    setExportError('')
+    try {
+      const blob = await api.tiktokCampaignExport({
+        from: range.from,
+        to: range.to,
+        preset,
+        level,
+        status: search ? 'all' : status,
+        q: search,
+        campaign_id: campaignId,
+        adgroup_id: adgroupId,
+        ids: comparing ? selected.join(',') : '',
+        columns: columns.join(','),
+        sort_by: sortBy,
+        sort_dir: sortDir,
+        lang,
+      })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'campaigns.xlsx'
+      link.click()
+      URL.revokeObjectURL(url)
+    } catch {
+      setExportError(t.exportFailed)
+    }
   }
 
   const lastPage = Math.max(1, Math.ceil((listQuery.data?.total ?? 0) / pageSize))
+  const emptyLabel = syncing
+    ? t.syncing
+    : listQuery.data?.warning
+      ? t.importFailed
+      : level === 'adgroup'
+        ? t.noAdgroups
+        : level === 'ad'
+          ? t.noAds
+          : t.noCampaigns
+  const parentLabel = adgroupId || campaignId
 
   return (
     <div className="min-w-0 space-y-6">
@@ -342,20 +483,48 @@ export function TikTokCampaignsPage() {
             </Button>
           </CardContent>
         </Card>
+      ) : statusQuery.data?.needs_store_binding || statusQuery.data?.store_bound === false ? (
+        <Card>
+          <CardContent className="space-y-3 pt-6">
+            <p className="text-sm text-[var(--color-muted-foreground)]">{t.bindStoreFirst}</p>
+            <Button asChild>
+              <Link to="/settings/tiktok">{t.connectAccount}</Link>
+            </Button>
+          </CardContent>
+        </Card>
       ) : (
         <Card>
           <CardContent className="space-y-4 pt-6">
-            <div className="flex flex-wrap gap-2 border-b pb-3">
-              {([
-                ['campaign', t.tabCampaigns],
-                ['adgroup', t.tabAdgroups],
-                ['ad', t.tabAds],
-              ] as const).map(([value, label]) => (
-                <Button key={value} variant={level === value ? 'default' : 'outline'} onClick={() => openLevel(value)}>
-                  {label}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-2 border-b pb-3">
+                {([
+                  ['campaign', t.tabCampaigns],
+                  ['adgroup', t.tabAdgroups],
+                  ['ad', t.tabAds],
+                ] as const).map(([value, label]) => (
+                  <Button key={value} variant={level === value ? 'default' : 'outline'} onClick={() => openLevel(value)}>
+                    {label}
+                  </Button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--color-muted-foreground)]">
+                <span>
+                  {t.lastSync}: {listQuery.data?.sync?.last_success_at || statusQuery.data?.last_success_at
+                    ? formatRelativeAgo(listQuery.data?.sync?.last_success_at || statusQuery.data?.last_success_at, lang)
+                    : '—'}
+                </span>
+                <Button variant="outline" disabled={syncing || resyncMutation.isPending} onClick={() => resyncMutation.mutate()}>
+                  {syncing || resyncMutation.isPending ? t.syncing : t.resync}
                 </Button>
-              ))}
+              </div>
             </div>
+
+            {parentLabel && (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span>{t.parentFilter}: {campaignId}{adgroupId ? ` / ${adgroupId}` : ''}</span>
+                <Button variant="outline" size="sm" onClick={() => { setCampaignId(''); setAdgroupId(''); setPage(1) }}>{t.clearParent}</Button>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-end gap-3">
               <div className="relative min-w-[240px] flex-1">
@@ -416,11 +585,11 @@ export function TikTokCampaignsPage() {
               <div className="flex flex-wrap gap-3">
                 <div>
                   <Label>{t.from}</Label>
-                  <Input type="date" value={from} onChange={(event) => setFrom(event.target.value)} />
+                  <Input type="date" value={from} max={to} onChange={(event) => { setFrom(event.target.value); setPage(1) }} />
                 </div>
                 <div>
                   <Label>{t.to}</Label>
-                  <Input type="date" value={to} onChange={(event) => setTo(event.target.value)} />
+                  <Input type="date" value={to} min={from} onChange={(event) => { setTo(event.target.value); setPage(1) }} />
                 </div>
               </div>
             )}
@@ -434,30 +603,43 @@ export function TikTokCampaignsPage() {
 
             {compareMode && <p className="text-sm text-[var(--color-muted-foreground)]">{t.compareHint}</p>}
             {listQuery.data?.warning && <p className="text-sm text-amber-700">{listQuery.data.warning}</p>}
+            {!listQuery.data?.warning && listQuery.data?.sync?.incomplete && <p className="text-sm text-amber-700">{t.syncPartial}</p>}
+            {listQuery.data?.coverage?.tiktok_from && listQuery.data?.coverage?.tracking_from && listQuery.data.coverage.tiktok_from !== listQuery.data.coverage.tracking_from && (
+              <p className="text-sm text-[var(--color-muted-foreground)]">{t.coverageNote}: TikTok {listQuery.data.coverage.tiktok_from} · {t.groupTatabu} {listQuery.data.coverage.tracking_from}</p>
+            )}
+            {exportError && <p className="text-sm text-red-600">{exportError}</p>}
 
             {listQuery.isLoading ? (
               <p>{t.loading}</p>
             ) : listQuery.isError ? (
               <p className="text-sm text-red-600">{listQuery.error instanceof Error ? listQuery.error.message : t.campaignsFailed}</p>
             ) : rows.length === 0 ? (
-              <p className="text-sm text-[var(--color-muted-foreground)]">{t.noCampaigns}</p>
+              <p className="text-sm text-[var(--color-muted-foreground)]">{emptyLabel}</p>
             ) : (
               <Table>
                 <TableHeader>
                   <TableRow>
-                    {compareMode && <TableHead />}
-                    <TableHead>{t.colName}</TableHead>
+                    {compareMode && <TableHead className="sticky start-0 z-20 bg-white" />}
+                    <TableHead className="sticky start-0 z-20 bg-white">{t.colName}</TableHead>
                     {columns.map((key) => (
-                      <TableHead key={key}>{t[key as keyof TikTokCopy] ?? key}</TableHead>
+                      <TableHead key={key}>
+                        {SORTABLE.has(key) ? (
+                          <button type="button" className="inline-flex items-center gap-1" onClick={() => toggleSort(key)}>
+                            {t[key as keyof TikTokCopy] ?? key}
+                            {sortBy === key ? (sortDir === 'desc' ? <ArrowDown className="size-3" /> : <ArrowUp className="size-3" />) : null}
+                          </button>
+                        ) : (
+                          t[key as keyof TikTokCopy] ?? key
+                        )}
+                      </TableHead>
                     ))}
-                    <TableHead />
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {rows.map((row) => (
                     <TableRow key={row.id}>
                       {compareMode && (
-                        <TableCell>
+                        <TableCell className="sticky start-0 z-10 bg-white">
                           <input
                             type="checkbox"
                             checked={selected.includes(row.id)}
@@ -467,7 +649,7 @@ export function TikTokCampaignsPage() {
                           />
                         </TableCell>
                       )}
-                      <TableCell>
+                      <TableCell className="sticky start-0 z-10 bg-white">
                         <button
                           type="button"
                           className="font-semibold text-[var(--color-primary)]"
@@ -478,22 +660,21 @@ export function TikTokCampaignsPage() {
                         >
                           {row.name}
                         </button>
+                        <div className="mt-2">
+                          <Button size="sm" onClick={() => openReport(row)}>{analyzeLabel(row.level, t)}</Button>
+                        </div>
                       </TableCell>
                       {columns.map((key) => (
-                        <TableCell key={key}>{cellValue(row, key, t)}</TableCell>
+                        <TableCell key={key} title={cellValue(row, key, t, currency) === '—' ? t.unavailable : undefined}>{cellValue(row, key, t, currency)}</TableCell>
                       ))}
-                      <TableCell>
-                        <Button size="sm" onClick={() => openReport(row)}>{t.analyze}</Button>
-                      </TableCell>
                     </TableRow>
                   ))}
                   <TableRow>
-                    {compareMode && <TableCell />}
-                    <TableCell className="font-bold">{t.total}</TableCell>
+                    {compareMode && <TableCell className="sticky start-0 z-10 bg-white" />}
+                    <TableCell className="sticky start-0 z-10 bg-white font-bold">{t.total}</TableCell>
                     {columns.map((key) => (
-                      <TableCell key={key} className="font-bold">{summaryValue(listQuery.data?.summary as Record<string, number | null> | undefined, key)}</TableCell>
+                      <TableCell key={key} className="font-bold">{summaryValue(listQuery.data?.summary, key, currency)}</TableCell>
                     ))}
-                    <TableCell />
                   </TableRow>
                 </TableBody>
               </Table>
@@ -554,25 +735,69 @@ function ColumnGroup({
   )
 }
 
+function RateCard({
+  label,
+  value,
+  count,
+  width,
+  benefit,
+  tone,
+}: {
+  label: string
+  value: string
+  count: string
+  width: number | null
+  benefit: string
+  tone: 'engaged' | 'bounce'
+}) {
+  const engaged = tone === 'engaged'
+  return (
+    <Card>
+      <CardContent className="pt-6">
+        <p className="text-sm">{label}</p>
+        <p className={cn('mt-2 text-2xl font-bold', engaged ? 'text-emerald-700' : 'text-orange-600')}>{value}</p>
+        <p className="text-sm">{count}</p>
+        {width != null && (
+          <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-[var(--color-muted)]">
+            <div className={cn('h-full rounded-full', engaged ? 'bg-emerald-600' : 'bg-orange-500')} style={{ width: `${Math.min(100, Math.max(0, width))}%` }} />
+          </div>
+        )}
+        <p className="mt-2 text-sm text-[var(--color-muted-foreground)]">{benefit}</p>
+      </CardContent>
+    </Card>
+  )
+}
+
 export function TikTokCampaignReportPage() {
   const { lang } = usePublicLang()
   const t = getTikTokCopy(lang)
   const BackIcon = lang === 'en' ? ArrowLeft : ArrowRight
   const [searchParams, setSearchParams] = useSearchParams()
+  const storeId = getSelectedStoreId() ?? 'default'
   const id = searchParams.get('id') ?? ''
   const level = (searchParams.get('level') as Level) || 'campaign'
   const preset = searchParams.get('preset') || '30days'
-  const from = searchParams.get('from') || format(subDays(new Date(), 30), 'yyyy-MM-dd')
-  const to = searchParams.get('to') || format(new Date(), 'yyyy-MM-dd')
+  const from = searchParams.get('from') || getRange('30days', '', '').from
+  const to = searchParams.get('to') || getRange('30days', '', '').to
   const range = useMemo(() => getRange(preset, from, to), [preset, from, to])
   const [productPage, setProductPage] = useState(1)
   const [customerPage, setCustomerPage] = useState(1)
 
+  const statusQuery = useQuery({
+    queryKey: ['tiktok-status', storeId],
+    queryFn: () => api.tiktokStatus(),
+  })
+
   const reportQuery = useQuery({
-    queryKey: ['tiktok-campaign-report', id, level, range.from, range.to],
+    queryKey: ['tiktok-campaign-report', storeId, statusQuery.data?.advertiser_id, statusQuery.data?.binding_version, id, level, range.from, range.to],
     queryFn: () => api.tiktokCampaignReport({ id, level, from: range.from, to: range.to, preset }),
     enabled: Boolean(id),
   })
+
+  useEffect(() => {
+    setProductPage(1)
+    setCustomerPage(1)
+  }, [range.from, range.to, preset])
 
   if (!id) return <Navigate to="/tiktok/campaigns" replace />
 
@@ -582,6 +807,14 @@ export function TikTokCampaignReportPage() {
   const customers = reportQuery.data?.customers ?? []
   const productSlice = products.slice((productPage - 1) * 5, productPage * 5)
   const customerSlice = customers.slice((customerPage - 1) * 5, customerPage * 5)
+  const currency = reportQuery.data?.currency
+  const bounceCount = report?.visits != null && report.engaged_count != null ? Math.max(0, report.visits - report.engaged_count) : null
+
+  function updatePeriod(nextPreset: string, nextFrom = from, nextTo = to) {
+    const nextRange = getRange(nextPreset, nextFrom, nextTo)
+    if (nextPreset === 'custom' && nextFrom && nextTo && nextFrom > nextTo) return
+    setSearchParams({ id, level, preset: nextPreset, from: nextRange.from, to: nextRange.to })
+  }
 
   return (
     <div className="min-w-0 space-y-6">
@@ -602,20 +835,27 @@ export function TikTokCampaignReportPage() {
       <div className="flex flex-wrap items-end gap-3">
         <div>
           <Label>{t.period}</Label>
-          <Select
-            value={preset}
-            onChange={(event) => {
-              const next = event.target.value
-              const nextRange = getRange(next, from, to)
-              setSearchParams({ id, level, preset: next, from: nextRange.from, to: nextRange.to })
-            }}
-          >
+          <Select value={preset} onChange={(event) => updatePeriod(event.target.value)}>
             {getPresets(t).map((item) => (
               <option key={item.value} value={item.value}>{item.label}</option>
             ))}
           </Select>
         </div>
+        {preset === 'custom' && (
+          <>
+            <div>
+              <Label>{t.from}</Label>
+              <Input type="date" value={from} max={to} onChange={(event) => updatePeriod('custom', event.target.value, to)} />
+            </div>
+            <div>
+              <Label>{t.to}</Label>
+              <Input type="date" value={to} min={from} onChange={(event) => updatePeriod('custom', from, event.target.value)} />
+            </div>
+          </>
+        )}
       </div>
+
+      {reportQuery.data?.warning && <p className="text-sm text-amber-700">{reportQuery.data.warning}</p>}
 
       {reportQuery.isLoading ? (
         <p>{t.loadingReport}</p>
@@ -628,12 +868,12 @@ export function TikTokCampaignReportPage() {
           <Card>
             <CardContent className="grid gap-3 pt-6 sm:grid-cols-3 xl:grid-cols-6">
               {[
-                [t.spend, money(report.tiktok.spend)],
-                [t.cpm, money(report.tiktok.cpm, 1)],
-                [t.impressions, report.tiktok.impressions == null ? '—' : formatNumber(report.tiktok.impressions)],
-                [t.clicks, report.tiktok.clicks == null ? '—' : formatNumber(report.tiktok.clicks)],
-                [t.cpc, money(report.tiktok.cpc, 1)],
-                [t.ctr, report.tiktok.ctr == null ? '—' : `${decimal(report.tiktok.ctr, 2)}%`],
+                [t.spend, money(report.tiktok.spend, currency?.advertiser)],
+                [t.cpm, money(report.tiktok.cpm, currency?.advertiser, 1)],
+                [t.impressions, countValue(report.tiktok.impressions)],
+                [t.landingPageViews, countValue(report.tiktok.landing_page_views)],
+                [t.lpvCost, money(report.tiktok.cost_per_landing_page_view, currency?.advertiser, 1)],
+                [t.lpvRate, report.tiktok.landing_page_view_rate == null ? '—' : `${decimal(report.tiktok.landing_page_view_rate, 2)}%`],
               ].map(([label, value]) => (
                 <div key={label} className="rounded-md border p-3">
                   <p className="text-xs text-[var(--color-muted-foreground)]">{label}</p>
@@ -644,22 +884,22 @@ export function TikTokCampaignReportPage() {
           </Card>
 
           <div className="grid gap-3 md:grid-cols-2">
-            <Card>
-              <CardContent className="pt-6">
-                <p className="text-sm">{t.engagement}</p>
-                <p className="mt-2 text-2xl font-bold text-emerald-700">{formatPercent(report.engaged_rate, 0)}</p>
-                <p className="text-sm">{formatNumber(report.engaged_count)} {t.engagedVisit}</p>
-                <p className="mt-2 text-sm text-[var(--color-muted-foreground)]">{t.engagedBenefit}</p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="pt-6">
-                <p className="text-sm">{t.bounceRate}</p>
-                <p className="mt-2 text-2xl font-bold text-orange-600">{formatPercent(report.bounce_rate, 0)}</p>
-                <p className="text-sm">{formatNumber(Math.max(0, report.visits - report.engaged_count))} {t.bounceVisit}</p>
-                <p className="mt-2 text-sm text-[var(--color-muted-foreground)]">{t.bounceBenefit}</p>
-              </CardContent>
-            </Card>
+            <RateCard
+              label={t.engagement}
+              value={formatPercent(report.engaged_rate, 0)}
+              count={`${countValue(report.engaged_count)} ${t.engagedVisit}`}
+              width={report.engaged_rate}
+              benefit={t.engagedBenefit}
+              tone="engaged"
+            />
+            <RateCard
+              label={t.bounceRate}
+              value={formatPercent(report.bounce_rate, 0)}
+              count={`${countValue(bounceCount)} ${t.bounceVisit}`}
+              width={report.bounce_rate}
+              benefit={t.bounceBenefit}
+              tone="bounce"
+            />
           </div>
 
           <Card>
@@ -674,13 +914,11 @@ export function TikTokCampaignReportPage() {
                 </TableHeader>
                 <TableBody>
                   {[
-                    [t.unique, report.tiktok.clicks == null ? '—' : formatNumber(report.tiktok.clicks), formatNumber(report.unique_visitors), t.uniqueHint],
-                    [t.stayed10, '—', formatNumber(report.stayed_10s)],
-                    [t.scroll50, '—', formatNumber(report.scroll_50)],
-                    [t.whatsapp, '—', formatNumber(report.whatsapp_clicks)],
-                    [t.metricCart, report.tiktok.add_to_cart == null ? '—' : formatNumber(report.tiktok.add_to_cart), formatNumber(report.add_to_cart)],
-                    [t.metricCheckout, report.tiktok.initiate_checkout == null ? '—' : formatNumber(report.tiktok.initiate_checkout), formatNumber(report.checkout_reached)],
-                    [t.metricOrders, report.tiktok.complete_payment == null ? '—' : formatNumber(report.tiktok.complete_payment), formatNumber(report.orders)],
+                    [t.lpvVsUnique, countValue(report.tiktok.landing_page_views), countValue(report.unique_visitors), t.uniqueHint],
+                    [t.whatsapp, '—', countValue(report.whatsapp_clicks)],
+                    [t.metricCart, countValue(report.tiktok.add_to_cart), countValue(report.add_to_cart)],
+                    [t.metricCheckout, countValue(report.tiktok.initiate_checkout), countValue(report.checkout_reached)],
+                    [t.metricOrders, countValue(report.tiktok.complete_payment), countValue(report.orders)],
                   ].map(([label, platform, tracked, hint]) => (
                     <TableRow key={label}>
                       <TableCell title={hint || undefined}>{label}</TableCell>
@@ -708,14 +946,14 @@ export function TikTokCampaignReportPage() {
                 <TableBody>
                   <TableRow>
                     <TableCell>TikTok</TableCell>
-                    <TableCell>{money(report.tiktok.purchase_value)}</TableCell>
-                    <TableCell>{money(report.tiktok.cost_per_complete_payment)}</TableCell>
+                    <TableCell>{money(report.tiktok.purchase_value, currency?.advertiser)}</TableCell>
+                    <TableCell>{money(report.tiktok.cost_per_complete_payment, currency?.advertiser)}</TableCell>
                     <TableCell>{ratio(report.tiktok.roas)}</TableCell>
                   </TableRow>
                   <TableRow className="bg-[#edf5ff]">
                     <TableCell>{t.groupTatabu}</TableCell>
-                    <TableCell>{money(report.sales)}</TableCell>
-                    <TableCell>{money(report.cpa)}</TableCell>
+                    <TableCell>{money(report.sales, currency?.store)}</TableCell>
+                    <TableCell>{money(report.cpa, currency?.advertiser)}</TableCell>
                     <TableCell>{ratio(report.roas)}</TableCell>
                   </TableRow>
                 </TableBody>
@@ -761,9 +999,9 @@ export function TikTokCampaignReportPage() {
                   ) : customerSlice.map((customer) => (
                     <TableRow key={customer.identity_id}>
                       <TableCell>{customer.name || '—'}</TableCell>
-                      <TableCell>{money(customer.sales)}</TableCell>
+                      <TableCell>{money(customer.sales, currency?.store)}</TableCell>
                       <TableCell>{customer.positions.map((position) => position === 'first' ? t.positionFirst : position === 'middle' ? t.positionMiddle : t.positionLast).join(' · ')}</TableCell>
-                      <TableCell title={customer.first_touch_at || ''}>{formatDateYmd(customer.first_touch_at)}</TableCell>
+                      <TableCell title={customer.first_touch_at ? formatDateYmd(customer.first_touch_at) : ''}>{formatRelativeAgo(customer.first_touch_at, lang)}</TableCell>
                       <TableCell>
                         <Link className="text-[var(--color-primary)]" to={`${journeyPrefix()}/orders/identity/${customer.identity_id}`}>{t.viewJourney}</Link>
                       </TableCell>

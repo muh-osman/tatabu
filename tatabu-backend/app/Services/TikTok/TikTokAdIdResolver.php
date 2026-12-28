@@ -4,7 +4,6 @@ namespace App\Services\TikTok;
 
 use App\Models\Store;
 use App\Models\TiktokCatalogItem;
-use App\Models\TiktokConnection;
 use App\Services\Tracking\TrackingLinkMatcher;
 
 class TikTokAdIdResolver
@@ -75,11 +74,22 @@ class TikTokAdIdResolver
             }
             $adgroupId = $adgroupId ?: $ad->parent_id;
             $campaignId = $campaignId ?: $ad->campaign_id;
+            $adId = $ad->ad_id_v2 ?: $ad->external_id;
         } elseif ($creativeId) {
-            $matches = $catalog['ads']->filter(fn (TiktokCatalogItem $ad) => $ad->external_id === $creativeId || $ad->parent_id === $creativeId);
-            if ($matches->count() === 1) {
+            $creative = ($catalog['creatives'] ?? collect())->get($creativeId);
+            $matches = $catalog['ads']->filter(function (TiktokCatalogItem $ad) use ($creativeId) {
+                return $ad->external_id === $creativeId
+                    || $ad->creative_id === $creativeId
+                    || $ad->parent_id === $creativeId;
+            });
+            if ($creative && filled($creative->parent_id) && $catalog['ads']->has($creative->parent_id)) {
+                $ad = $catalog['ads']->get($creative->parent_id);
+                $adId = $ad->ad_id_v2 ?: $ad->external_id;
+                $adgroupId = $adgroupId ?: $ad->parent_id;
+                $campaignId = $campaignId ?: $ad->campaign_id;
+            } elseif ($matches->count() === 1) {
                 $ad = $matches->first();
-                $adId = $ad->external_id;
+                $adId = $ad->ad_id_v2 ?: $ad->external_id;
                 $adgroupId = $adgroupId ?: $ad->parent_id;
                 $campaignId = $campaignId ?: $ad->campaign_id;
             } elseif ($matches->count() > 1) {
@@ -171,37 +181,41 @@ class TikTokAdIdResolver
     }
 
     /**
-     * @return array{advertiser_id: ?string, campaigns: \Illuminate\Support\Collection, adgroups: \Illuminate\Support\Collection, ads: \Illuminate\Support\Collection}
+     * @return array{advertiser_id: ?string, campaigns: \Illuminate\Support\Collection, adgroups: \Illuminate\Support\Collection, ads: \Illuminate\Support\Collection, creatives: \Illuminate\Support\Collection}
      */
     public function catalogForStore(Store $store): array
     {
-        $userIds = $store->users()->pluck('users.id');
-        $connection = TiktokConnection::query()
-            ->whereIn('user_id', $userIds)
-            ->where('status', 'active')
-            ->whereNotNull('advertiser_id')
-            ->latest('id')
-            ->first();
+        $binding = app(TikTokStoreBindingService::class)->bindingForStore($store);
+        $connection = $binding?->connection;
 
-        if (! $connection) {
+        if (! $binding || ! $connection?->isActive()) {
             return [
                 'advertiser_id' => null,
                 'campaigns' => collect(),
                 'adgroups' => collect(),
                 'ads' => collect(),
+                'creatives' => collect(),
             ];
         }
 
         $items = TiktokCatalogItem::query()
             ->where('tiktok_connection_id', $connection->id)
-            ->where('advertiser_id', $connection->advertiser_id)
+            ->where('advertiser_id', $binding->advertiser_id)
             ->get();
 
+        $ads = $items->where('level', 'ad')->keyBy('external_id');
+        foreach ($items->where('level', 'ad') as $ad) {
+            if (filled($ad->ad_id_v2) && ! $ads->has($ad->ad_id_v2)) {
+                $ads->put($ad->ad_id_v2, $ad);
+            }
+        }
+
         return [
-            'advertiser_id' => (string) $connection->advertiser_id,
+            'advertiser_id' => (string) $binding->advertiser_id,
             'campaigns' => $items->where('level', 'campaign')->keyBy('external_id'),
             'adgroups' => $items->where('level', 'adgroup')->keyBy('external_id'),
-            'ads' => $items->where('level', 'ad')->keyBy('external_id'),
+            'ads' => $ads,
+            'creatives' => $items->where('level', 'creative')->keyBy('external_id'),
         ];
     }
 

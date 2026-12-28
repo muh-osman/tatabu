@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, CheckCircle2, Unplug } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, getSelectedStoreId } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Label, Select } from '@/components/ui/input'
@@ -18,9 +18,10 @@ export function TikTokConnectPage() {
   const queryClient = useQueryClient()
   const connectedFlag = searchParams.get('connected') === '1'
   const oauthError = searchParams.get('error')
+  const storeId = getSelectedStoreId() ?? 'default'
 
   const statusQuery = useQuery({
-    queryKey: ['tiktok-status'],
+    queryKey: ['tiktok-status', storeId],
     queryFn: () => api.tiktokStatus(),
   })
 
@@ -35,6 +36,8 @@ export function TikTokConnectPage() {
     mutationFn: () => api.tiktokDisconnect(),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['tiktok-status'] })
+      queryClient.invalidateQueries({ queryKey: ['tiktok-campaigns'] })
+      queryClient.invalidateQueries({ queryKey: ['tiktok-campaign-report'] })
     },
   })
 
@@ -42,6 +45,8 @@ export function TikTokConnectPage() {
     mutationFn: (advertiserId: string) => api.tiktokSelectAdvertiser(advertiserId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['tiktok-status'] })
+      queryClient.invalidateQueries({ queryKey: ['tiktok-campaigns'] })
+      queryClient.invalidateQueries({ queryKey: ['tiktok-campaign-report'] })
     },
   })
 
@@ -113,7 +118,9 @@ export function TikTokConnectPage() {
               </div>
             </div>
 
-            {advertisers.length > 1 && (
+            <p className="text-sm text-[var(--color-muted-foreground)]">{t.bindStoreHint}</p>
+            {status.needs_store_binding && <p className="text-sm text-amber-700">{t.unboundStore}</p>}
+            {advertisers.length > 0 && (
               <div className="space-y-2">
                 <Label>{t.adAccount}</Label>
                 <Select
@@ -121,6 +128,7 @@ export function TikTokConnectPage() {
                   onChange={(e) => selectMutation.mutate(e.target.value)}
                   disabled={selectMutation.isPending}
                 >
+                  <option value="">{t.adAccount}</option>
                   {advertisers.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.name} ({item.id})

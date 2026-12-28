@@ -50,6 +50,27 @@ class ExternalTouchRecorder
             return $existing;
         }
 
+        $pending = ExternalTouch::query()
+            ->where('store_id', $store->id)
+            ->where('tracking_session_id', $session->id)
+            ->where('original_entry_url', $url)
+            ->whereIn('mapping_status', ['pending', 'partial'])
+            ->orderBy('id')
+            ->first();
+        if ($pending) {
+            $pending->update([
+                'identity_id' => $session->identity_id,
+                'advertiser_id' => $resolved['advertiser_id'],
+                'campaign_id' => $resolved['campaign_id'],
+                'adgroup_id' => $resolved['adgroup_id'],
+                'ad_id' => $resolved['ad_id'],
+                'mapping_status' => $resolved['mapping_status'],
+                'mapping_evidence' => $resolved['mapping_evidence'],
+            ]);
+
+            return $pending->fresh();
+        }
+
         $classification = $this->trafficClassifier->attributesFor($url, $referrer, $store->domain);
         $trackingLinkId = $this->trackingLinks->idFor($store, $url);
 

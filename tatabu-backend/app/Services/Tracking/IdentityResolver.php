@@ -2,6 +2,7 @@
 
 namespace App\Services\Tracking;
 
+use App\Models\ExternalTouch;
 use App\Models\Identity;
 use App\Models\IdentityLink;
 use App\Models\Order;
@@ -186,6 +187,7 @@ class IdentityResolver
 
         if ($fromIdentityId === $toIdentityId) {
             $this->retagVisitorSessions($visitor, $toIdentityId, $customerId, false);
+            $this->retagSessionTouches($store, $visitor, $toIdentityId);
 
             return;
         }
@@ -236,6 +238,7 @@ class IdentityResolver
             ->whereNull('identity_id')
             ->update(['identity_id' => $toIdentityId]);
 
+        $this->retagSessionTouches($store, $visitor, $toIdentityId, $fromIdentityId);
         $this->refreshOrdersForIdentity($toIdentityId);
     }
 
@@ -283,6 +286,38 @@ class IdentityResolver
         }
 
         $query->update($payload);
+        $sessionIds = (clone $query)->pluck('id');
+        if ($sessionIds->isNotEmpty()) {
+            ExternalTouch::query()
+                ->where('store_id', $visitor->store_id)
+                ->whereIn('tracking_session_id', $sessionIds)
+                ->update(['identity_id' => $identityId]);
+        }
+    }
+
+    protected function retagSessionTouches(Store $store, Visitor $visitor, int $identityId, ?int $fromIdentityId = null): void
+    {
+        $sessionIds = TrackingSession::query()
+            ->where('store_id', $store->id)
+            ->where('visitor_id', $visitor->id)
+            ->where('identity_id', $identityId)
+            ->pluck('id');
+
+        if ($sessionIds->isEmpty()) {
+            return;
+        }
+
+        ExternalTouch::query()
+            ->where('store_id', $store->id)
+            ->whereIn('tracking_session_id', $sessionIds)
+            ->when($fromIdentityId, function ($query) use ($fromIdentityId, $identityId) {
+                $query->where(function ($inner) use ($fromIdentityId, $identityId) {
+                    $inner->where('identity_id', $fromIdentityId)
+                        ->orWhereNull('identity_id')
+                        ->orWhere('identity_id', $identityId);
+                });
+            })
+            ->update(['identity_id' => $identityId]);
     }
 
     protected function identityHasForeignCustomer(int $identityId, string $customerId): bool

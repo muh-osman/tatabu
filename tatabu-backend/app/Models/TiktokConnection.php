@@ -12,21 +12,31 @@ class TiktokConnection extends Model
         'user_id',
         'advertiser_id',
         'advertiser_name',
+        'currency',
+        'timezone',
         'advertisers',
+        'advertiser_profiles',
         'access_token',
         'refresh_token',
         'token_expires_at',
         'scopes',
         'status',
+        'last_success_at',
+        'sync_status',
+        'catalog_sync_status',
+        'report_sync_status',
+        'sync_error',
     ];
 
     protected function casts(): array
     {
         return [
             'advertisers' => 'array',
+            'advertiser_profiles' => 'array',
             'access_token' => 'encrypted',
             'refresh_token' => 'encrypted',
             'token_expires_at' => 'datetime',
+            'last_success_at' => 'datetime',
             'scopes' => 'array',
         ];
     }
@@ -39,6 +49,11 @@ class TiktokConnection extends Model
     public function insights(): HasMany
     {
         return $this->hasMany(TiktokAdInsight::class);
+    }
+
+    public function bindings(): HasMany
+    {
+        return $this->hasMany(TiktokStoreBinding::class);
     }
 
     public function isActive(): bool

@@ -110,7 +110,9 @@ const zidEn = {
 const tiktokConnectAr = {
   backToAds: 'العودة لربط المنصات الإعلانية',
   title: 'ربط TikTok Ads',
-  subtitle: 'الربط تابع لحسابك في تتبع، وليس لمتجر سلة أو زد. يُستورد منه الإنفاق والظهور والتحويلات لإعلانات الموقع.',
+  subtitle: 'التفويض لحسابك في تتبع، واختيار الحساب الإعلاني يتم لكل متجر. يُستورد الإنفاق والظهور والتحويلات لإعلانات الموقع.',
+  bindStoreHint: 'اختر الحساب الإعلاني الذي يخص المتجر الحالي. تغيير حساب متجر لا يغيّر المتاجر الأخرى.',
+  unboundStore: 'هذا المتجر غير مربوط بحساب إعلاني بعد.',
   connectedSuccess: 'تم ربط حساب TikTok بنجاح.',
   checkingStatus: 'جاري التحقق من حالة الربط...',
   statusFailed: 'تعذّر تحميل حالة الربط',
@@ -135,7 +137,9 @@ const tiktokConnectAr = {
 const tiktokConnectEn = {
   backToAds: 'Back to ad platforms',
   title: 'Connect TikTok Ads',
-  subtitle: 'The connection belongs to your Tatabu account, not to a Salla or Zid store. It imports spend, impressions, and conversions for website ads.',
+  subtitle: 'Authorization belongs to your Tatabu account. The ad account is chosen per store. It imports spend, impressions, and conversions for website ads.',
+  bindStoreHint: 'Choose the ad account for the current store. Changing one store does not change the others.',
+  unboundStore: 'This store is not linked to an ad account yet.',
   connectedSuccess: 'TikTok account connected successfully.',
   checkingStatus: 'Checking connection status...',
   statusFailed: 'Could not load connection status',

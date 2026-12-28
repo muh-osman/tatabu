@@ -12,6 +12,8 @@ class TiktokCatalogItem extends Model
         'advertiser_id',
         'level',
         'external_id',
+        'creative_id',
+        'ad_id_v2',
         'parent_id',
         'campaign_id',
         'name',

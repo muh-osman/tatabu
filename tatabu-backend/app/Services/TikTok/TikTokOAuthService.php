@@ -67,15 +67,20 @@ class TikTokOAuthService
 
         $advertisers = $this->advertisersForToken($accessToken, $advertiserIds);
         $selected = $advertisers[0] ?? null;
+        $profiles = $this->advertiserProfiles($accessToken, array_column($advertisers, 'id'));
+        $selectedProfile = $selected ? ($profiles[$selected['id']] ?? []) : [];
 
         $expiresIn = (int) ($data['expires_in'] ?? 86400);
 
-        return TiktokConnection::query()->updateOrCreate(
+        $connection = TiktokConnection::query()->updateOrCreate(
             ['user_id' => $user->id],
             [
                 'advertiser_id' => $selected['id'] ?? ($advertiserIds[0] ?? null),
                 'advertiser_name' => $selected['name'] ?? null,
+                'currency' => $selectedProfile['currency'] ?? null,
+                'timezone' => $selectedProfile['timezone'] ?? null,
                 'advertisers' => $advertisers,
+                'advertiser_profiles' => $profiles,
                 'access_token' => $accessToken,
                 'refresh_token' => $data['refresh_token'] ?? null,
                 'token_expires_at' => now()->addSeconds(max($expiresIn - 300, 300)),
@@ -83,6 +88,10 @@ class TikTokOAuthService
                 'status' => 'active',
             ]
         );
+
+        app(TikTokStoreBindingService::class)->maybeBindSingleStore($user, $connection);
+
+        return $connection;
     }
 
     public function validAccessToken(TiktokConnection $connection): string
@@ -151,6 +160,8 @@ class TikTokOAuthService
             $advertisers[] = [
                 'id' => $id,
                 'name' => (string) ($item['advertiser_name'] ?? $id),
+                'currency' => isset($item['currency']) ? (string) $item['currency'] : null,
+                'timezone' => isset($item['timezone']) ? (string) $item['timezone'] : (isset($item['display_timezone']) ? (string) $item['display_timezone'] : null),
             ];
         }
 
@@ -162,6 +173,43 @@ class TikTokOAuthService
         }
 
         return $advertisers;
+    }
+
+    /**
+     * @param  list<string>  $advertiserIds
+     * @return array<string, array{currency: ?string, timezone: ?string}>
+     */
+    public function advertiserProfiles(string $accessToken, array $advertiserIds): array
+    {
+        $ids = array_values(array_filter(array_map('strval', $advertiserIds)));
+        if ($ids === []) {
+            return [];
+        }
+
+        try {
+            $data = $this->client->withToken($accessToken)->get('advertiser/info/', [
+                'advertiser_ids' => json_encode($ids),
+                'fields' => json_encode(['advertiser_id', 'currency', 'timezone', 'display_timezone', 'name']),
+            ]);
+        } catch (TikTokApiException) {
+            return [];
+        }
+
+        $profiles = [];
+        foreach ($data['list'] ?? [] as $item) {
+            $id = (string) ($item['advertiser_id'] ?? '');
+            if ($id === '') {
+                continue;
+            }
+            $profiles[$id] = [
+                'currency' => filled($item['currency'] ?? null) ? strtoupper((string) $item['currency']) : null,
+                'timezone' => filled($item['timezone'] ?? null)
+                    ? (string) $item['timezone']
+                    : (filled($item['display_timezone'] ?? null) ? (string) $item['display_timezone'] : null),
+            ];
+        }
+
+        return $profiles;
     }
 
     public function frontendRedirect(string $status, ?string $message = null): string

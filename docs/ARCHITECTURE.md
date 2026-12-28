@@ -33,7 +33,7 @@ webhook طلبات ومنتجات                    ├─ orders + ربط ال
 
 - سلة: التثبيت يحفظ المتجر ورمزاً للربط. التاجر يدخل الرمز من `/settings/salla`.
 - زد: ربط مباشر من اللوحة عبر OAuth، أو تثبيت من السوق ثم رمز يصل لبريد التاجر.
-- TikTok Ads: الربط على **حساب المستخدم** (`tiktok_connections.user_id`)، لا على المتجر.
+- TikTok Ads: التفويض على حساب المستخدم (`tiktok_connections.user_id`)، واختيار الحساب الإعلاني لكل متجر في `tiktok_store_bindings`.
 - الطلبات المحمية تستخدم توكن Sanctum. المتجر النشط يأتي من `store_id` أو الترويسة `X-Store-Id`.
 - المدير (`TATABU_ADMIN_EMAILS`) يرى المتاجر النشطة الحقيقية: سلة بمعرّف أكبر من صفر، أو أي متجر زد.
 
@@ -154,10 +154,10 @@ Visitor → TrackingSession → PageViews + EventLogs
 
 ### TikTok Ads
 
-- OAuth على حساب المستخدم.
-- الإنفاق ونتائج الإعلانات تُسحب للفترة مع حالات الحملة والمجموعة والإعلان، ثم تُعرض على ثلاثة مستويات.
-- الربط يتم عبر `TikTokAdIdResolver` من معرفات الرابط المستبدلة بعد مطابقة كتالوج الحساب، ومن لمسات `external_touches`.
-- فشل واجهة TikTok لا يُسقط الصفحة؛ يُرجع تحذيراً.
+- التفويض على حساب المستخدم، واختيار الحساب الإعلاني لكل متجر في `tiktok_store_bindings`.
+- الإنفاق ونتائج الإعلانات تُسحب في الخلفية للفترة مع حالات الحملة والمجموعة والإعلان، ثم تُعرض على ثلاثة مستويات. زيارات صفحة الهبوط من `total_landing_page_view`.
+- الربط يتم عبر `TikTokAdIdResolver` من معرفات الرابط المستبدلة بعد مطابقة كتالوج الحساب المربوط بالمتجر، ومن لمسات `external_touches`.
+- فشل واجهة TikTok لا يُسقط الصفحة؛ تُعرض آخر بيانات مؤكدة مع تحذير.
 
 ## الجداول الأساسية
 
@@ -189,6 +189,7 @@ traffic_rules
 products 1── عبر external id ── order_items
 order_items.returned_quantity / returned_total للمرتجع الجزئي
 tiktok_connections على users
+tiktok_store_bindings على المتجر والحساب الإعلاني
 tiktok_catalog_items على اتصال TikTok
 
 users 1──1 subscriptions
@@ -214,6 +215,7 @@ admin_audit_logs
 | `app/Services/Tracking/FirstKnownSourceAttribution.php` | أول مصدر معروف بلا حد زمني للزيارات وروابط التتبع والحملات |
 | `app/Services/Tracking/MetricsCalculator.php` | أرقام الروابط. صف الزيارات يضيف الزوار والمشترين |
 | `app/Services/TikTok/TikTokCampaignReport.php` | جداول الحملات والتحليل والإجمالي |
+| `app/Services/TikTok/TikTokStoreBindingService.php` | ربط الحساب الإعلاني بالمتجر وعزل التقارير |
 | `app/Services/Tracking/VisitAccounting.php` | تفاعل وارتداد وزوار فريدون المشتركة بين الزيارات والمنتجات |
 | `app/Services/Zid/ZidProductPerformance.php` | أرقام أداء المنتجات لسلة وزد |
 | `app/Services/Zid/ProductDataCoverage.php` | جاهزية بطاقات المنتجات حسب التتبع والطلبات والكتالوج |

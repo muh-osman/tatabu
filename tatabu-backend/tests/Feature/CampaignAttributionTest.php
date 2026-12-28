@@ -8,6 +8,7 @@ use App\Models\Store;
 use App\Models\TiktokAdInsight;
 use App\Models\TiktokCatalogItem;
 use App\Models\TiktokConnection;
+use App\Models\TiktokStoreBinding;
 use App\Models\TrackingSession;
 use App\Models\User;
 use App\Models\Visitor;
@@ -297,6 +298,20 @@ class CampaignAttributionTest extends TestCase
             ]);
         }
 
+        $store = $user->stores()->first();
+        if ($store) {
+            TiktokStoreBinding::query()->updateOrCreate(
+                ['store_id' => $store->id],
+                [
+                    'tiktok_connection_id' => $connection->id,
+                    'advertiser_id' => 'adv1',
+                    'advertiser_name' => 'حساب',
+                    'status' => 'active',
+                    'binding_version' => 1,
+                ]
+            );
+        }
+
         return $connection;
     }
 
@@ -320,6 +335,7 @@ class CampaignAttributionTest extends TestCase
             'spend' => $spend,
             'impressions' => 1000,
             'clicks' => $clicks,
+            'landing_page_views' => $clicks,
             'purchase_value' => $purchaseValue ?? $spend * 2,
             'complete_payment' => 1,
             'fetched_at' => now(),

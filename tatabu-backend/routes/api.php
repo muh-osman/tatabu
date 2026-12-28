@@ -98,5 +98,6 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/tiktok/campaigns', [TikTokCampaignsController::class, 'index']);
     Route::get('/tiktok/campaigns/report', [TikTokCampaignsController::class, 'show']);
     Route::get('/tiktok/campaigns/export', [TikTokCampaignsController::class, 'export']);
+    Route::post('/tiktok/campaigns/resync', [TikTokCampaignsController::class, 'resync']);
     Route::get('/identities/{identity}/journey', [DashboardController::class, 'identityJourney']);
 });

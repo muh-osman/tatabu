@@ -218,6 +218,9 @@ export type TikTokMetrics = {
   cpm: number | null
   impressions: number | null
   clicks: number | null
+  landing_page_views?: number | null
+  landing_page_view_rate?: number | null
+  cost_per_landing_page_view?: number | null
   cpc: number | null
   ctr: number | null
   add_to_cart: number | null
@@ -225,6 +228,7 @@ export type TikTokMetrics = {
   complete_payment: number | null
   purchase_value?: number | null
   conversion_rate?: number | null
+  tiktok_conversion_rate?: number | null
   complete_payment_roas?: number | null
   cost_per_complete_payment?: number | null
   roas?: number | null
@@ -242,25 +246,28 @@ export type TikTokCampaignRow = {
   status_key?: 'on' | 'off' | 'unknown'
   status_label?: string | null
   landing_page_url?: string | null
-  unique_visitors: number
-  visits: number
-  engaged_count: number
+  unique_visitors: number | null
+  visits: number | null
+  engaged_count: number | null
   engaged_rate: number | null
   bounce_rate: number | null
-  stayed_10s: number
-  scroll_50: number
-  whatsapp_clicks: number
-  add_to_cart: number
-  checkout_reached: number
-  buyers: number
-  orders: number
+  stayed_10s: number | null
+  scroll_50: number | null
+  stayed_10s_unique_visitors?: number | null
+  scroll_50_unique_visitors?: number | null
+  whatsapp_clicks: number | null
+  add_to_cart: number | null
+  checkout_reached: number | null
+  buyers: number | null
+  orders: number | null
   conversion_rate: number | null
-  sales: number
+  sales: number | null
   cpa: number | null
   roas: number | null
   spend: number | null
   impressions: number | null
   clicks: number | null
+  landing_page_views?: number | null
   tiktok: TikTokMetrics
 }
 
@@ -268,19 +275,59 @@ export type TikTokCampaignSummary = {
   spend: number | null
   impressions: number | null
   clicks: number | null
+  landing_page_views?: number | null
   cpm: number | null
   cpc: number | null
   ctr: number | null
+  landing_page_view_rate?: number | null
+  cost_per_landing_page_view?: number | null
   purchase_value: number | null
   complete_payment: number | null
+  tiktok_add_to_cart?: number | null
+  tiktok_initiate_checkout?: number | null
+  tiktok_conversion_rate?: number | null
+  tiktok_cpa?: number | null
   tiktok_roas: number | null
-  unique_visitors: number
-  buyers: number
-  orders: number
-  sales: number
+  unique_visitors: number | null
+  visits?: number | null
+  engaged_count?: number | null
+  engaged_rate?: number | null
+  bounce_rate?: number | null
+  stayed_10s_unique_visitors?: number | null
+  scroll_50_unique_visitors?: number | null
+  whatsapp_clicks?: number | null
+  add_to_cart?: number | null
+  checkout_reached?: number | null
+  buyers: number | null
+  orders: number | null
+  sales: number | null
   conversion_rate: number | null
   cpa: number | null
   roas: number | null
+}
+
+export type TikTokSyncState = {
+  status?: string | null
+  catalog_status?: string | null
+  report_status?: string | null
+  last_success_at?: string | null
+  error?: string | null
+  incomplete?: boolean
+}
+
+export type TikTokCoverage = {
+  tiktok_from?: string | null
+  tracking_from?: string | null
+  tracking_unavailable?: boolean
+  overlap_from?: string | null
+  timezone_mismatch?: boolean
+}
+
+export type TikTokCurrency = {
+  advertiser?: string | null
+  store?: string | null
+  compatible?: boolean
+  timezone?: string | null
 }
 
 export type TikTokCampaignProduct = {
@@ -301,10 +348,21 @@ export type TikTokCampaignCustomer = {
 export type TikTokStatus = {
   configured: boolean
   connected: boolean
+  store_bound?: boolean
+  needs_store_binding?: boolean
   status?: string | null
   advertiser_id?: string | null
   advertiser_name?: string | null
-  advertisers: { id: string; name: string }[]
+  advertisers: { id: string; name: string; currency?: string | null; timezone?: string | null }[]
+  currency?: string | null
+  timezone?: string | null
+  store_currency?: string | null
+  binding_version?: number | null
+  last_success_at?: string | null
+  sync_status?: string | null
+  catalog_sync_status?: string | null
+  report_sync_status?: string | null
+  sync_error?: string | null
 }
 
 export type ProductInsightRules = {
@@ -810,7 +868,7 @@ export const api = {
   },
 
   tiktokSelectAdvertiser(advertiserId: string) {
-    return request<Pick<TikTokStatus, 'connected' | 'advertiser_id' | 'advertiser_name' | 'advertisers'>>(
+    return request<Pick<TikTokStatus, 'connected' | 'store_bound' | 'advertiser_id' | 'advertiser_name' | 'advertisers' | 'currency' | 'timezone' | 'binding_version'>>(
       '/integrations/tiktok',
       {
         method: 'PATCH',
@@ -836,6 +894,11 @@ export const api = {
       warning?: string | null
       summary?: TikTokCampaignSummary
       level?: string
+      from?: string
+      to?: string
+      sync?: TikTokSyncState
+      coverage?: TikTokCoverage
+      currency?: TikTokCurrency
     }>(`/tiktok/campaigns?${query}`)
   },
 
@@ -849,7 +912,19 @@ export const api = {
       customers: TikTokCampaignCustomer[]
       connected: boolean
       warning?: string | null
+      sync?: TikTokSyncState
+      coverage?: TikTokCoverage
+      currency?: TikTokCurrency
     }>(`/tiktok/campaigns/report?${query}`)
+  },
+
+  tiktokCampaignResync(params: Record<string, string | number>) {
+    const query = new URLSearchParams(
+      Object.entries(params).map(([k, v]) => [k, String(v)])
+    )
+    return request<{ ok: boolean; sync_status?: string; message?: string }>(`/tiktok/campaigns/resync?${query}`, {
+      method: 'POST',
+    })
   },
 
   async tiktokCampaignExport(params: Record<string, string | number>) {

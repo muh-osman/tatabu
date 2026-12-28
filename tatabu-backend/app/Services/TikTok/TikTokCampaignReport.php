@@ -11,16 +11,29 @@ use App\Models\TrackingSession;
 use App\Services\Tracking\FirstKnownSourceAttribution;
 use App\Services\Tracking\OrderEligibility;
 use App\Services\Tracking\VisitAccounting;
+use App\Services\Tracking\VisitReportPeriod;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 
 class TikTokCampaignReport
 {
+    /** @var list<string> */
+    public const SORT_KEYS = [
+        'spend', 'cpm', 'impressions', 'landing_page_views', 'landing_page_view_rate',
+        'cost_per_landing_page_view', 'purchase_value', 'sales', 'tiktok_add_to_cart',
+        'tiktok_initiate_checkout', 'complete_payment', 'tiktok_conversion_rate',
+        'tiktok_cpa', 'tiktok_roas', 'engaged_rate', 'unique_visitors', 'bounce_rate',
+        'stayed_10s_unique_visitors', 'scroll_50_unique_visitors', 'whatsapp_clicks',
+        'add_to_cart', 'checkout_reached', 'buyers', 'orders', 'conversion_rate', 'cpa', 'roas',
+        'name', 'status',
+    ];
+
     public function __construct(
         private TikTokInsightsService $insights,
         private VisitAccounting $accounting,
         private OrderEligibility $eligibility,
         private FirstKnownSourceAttribution $attribution,
+        private TikTokStoreBindingService $bindings,
     ) {}
 
     /**
@@ -53,9 +66,17 @@ class TikTokCampaignReport
         if ($search !== '') {
             $needle = mb_strtolower($search);
             $rows = $rows->filter(function (array $row) use ($needle) {
-                return str_contains(mb_strtolower((string) $row['name']), $needle)
-                    || str_contains(mb_strtolower((string) $row['id']), $needle)
-                    || str_contains(mb_strtolower((string) ($row['landing_page_url'] ?? '')), $needle);
+                if (str_contains(mb_strtolower((string) $row['name']), $needle)
+                    || str_contains(mb_strtolower((string) $row['id']), $needle)) {
+                    return true;
+                }
+                foreach ($row['landing_page_urls'] ?? [] as $url) {
+                    if (str_contains(mb_strtolower((string) $url), $needle)) {
+                        return true;
+                    }
+                }
+
+                return str_contains(mb_strtolower((string) ($row['landing_page_url'] ?? '')), $needle);
             })->values();
         }
 
@@ -70,8 +91,11 @@ class TikTokCampaignReport
         }
 
         $sortBy = (string) ($filters['sort_by'] ?? 'spend');
+        if (! in_array($sortBy, self::SORT_KEYS, true)) {
+            $sortBy = 'spend';
+        }
         $sortDir = (string) ($filters['sort_dir'] ?? 'desc');
-        $rows = $rows->sortBy(fn (array $row) => $row[$sortBy] ?? $row['tiktok'][$sortBy] ?? 0, SORT_REGULAR, $sortDir === 'desc')->values();
+        $rows = $this->sortRows($rows, $sortBy, $sortDir);
 
         $limit = (int) ($filters['limit'] ?? 10);
         $offset = (int) ($filters['offset'] ?? 0);
@@ -81,16 +105,19 @@ class TikTokCampaignReport
         );
 
         return [
-            'data' => $page->all(),
+            'data' => $page->map(fn (array $row) => $this->publicRow($row))->all(),
             'rows' => $rows->all(),
             'total' => $rows->count(),
             'has_more' => $rows->count() > ($offset + $limit),
-            'summary' => $this->summarize($rows, $this->unionMetrics($store, $filteredTouches, $filters['from'], $filters['to'])),
+            'summary' => $this->summarize($store, $rows, $filteredTouches, $built, $filters),
             'connected' => true,
             'warning' => $built['warning'],
             'level' => $level,
             'from' => $filters['from'],
             'to' => $filters['to'],
+            'sync' => $built['sync'],
+            'coverage' => $built['coverage'],
+            'currency' => $built['currency'],
         ];
     }
 
@@ -104,24 +131,34 @@ class TikTokCampaignReport
         $id = (string) ($filters['id'] ?? '');
         $row = $built['rows']->first(fn (array $item) => (string) $item['id'] === $id);
         if (! $row) {
-            return ['data' => null, 'connected' => true, 'warning' => $built['warning']];
+            return [
+                'data' => null,
+                'connected' => true,
+                'warning' => $built['warning'],
+                'sync' => $built['sync'],
+                'coverage' => $built['coverage'],
+                'currency' => $built['currency'],
+            ];
         }
 
         $scopeTouches = $built['touches']->filter(fn (ExternalTouch $touch) => $this->touchInScope($touch, $row));
-        $contribution = $this->contribution($store, $scopeTouches, $filters['from'], $filters['to']);
+        $contribution = $this->contribution($store, $scopeTouches, $built);
 
         return [
-            'data' => $row,
+            'data' => $this->publicRow($row),
             'products' => $contribution['products'],
             'customers' => $contribution['customers'],
             'connected' => true,
             'warning' => $built['warning'],
+            'sync' => $built['sync'],
+            'coverage' => $built['coverage'],
+            'currency' => $built['currency'],
         ];
     }
 
     /**
      * @param  array<string, mixed>  $filters
-     * @return array{rows: Collection<int, array<string, mixed>>, touches: Collection<int, ExternalTouch>, union: array<string, mixed>, warning: ?string}
+     * @return array<string, mixed>
      */
     protected function build(?Store $store, TiktokConnection $connection, array $filters): array
     {
@@ -129,32 +166,214 @@ class TikTokCampaignReport
         $to = (string) $filters['to'];
         $level = (string) ($filters['level'] ?? 'campaign');
         $warning = null;
+        $advertiserId = $this->bindings->advertiserId($connection);
 
         try {
-            $ads = $this->insights->adsForRange($connection, $from, $to);
+            $ads = $this->insights->adsForRange($connection, $from, $to, (bool) ($filters['refresh'] ?? false));
         } catch (TikTokApiException $e) {
             $ads = collect();
             $warning = $e->getMessage();
         }
 
+        if ($ads->isEmpty() && $warning === null && $connection->sync_error) {
+            $warning = $connection->sync_error;
+        }
+        if ($connection->range_incomplete ?? false) {
+            $warning = $warning ?: 'التحديث غير مكتمل. تُعرض آخر بيانات مؤكدة.';
+        }
+
+        [$fromAt, $toAt] = VisitReportPeriod::bounds($from, $to);
+
         $touches = $store
             ? ExternalTouch::query()
                 ->where('store_id', $store->id)
-                ->whereBetween('occurred_at', [Carbon::parse($from)->startOfDay(), Carbon::parse($to)->endOfDay()])
+                ->where(function ($query) use ($advertiserId) {
+                    $query->where('advertiser_id', $advertiserId)
+                        ->orWhereNull('advertiser_id');
+                })
+                ->whereBetween('occurred_at', [$fromAt, $toAt])
                 ->whereIn('mapping_status', ['complete', 'partial', 'pending'])
                 ->orderBy('occurred_at')
+                ->orderBy('id')
                 ->get()
             : collect();
 
+        $context = $this->loadContext($store, $touches, $fromAt, $toAt, $advertiserId);
         $entities = $this->entities($ads, $level);
-        $rows = $entities->map(fn (array $entity) => $this->rowFor($store, $entity, $ads, $touches, $from, $to))->values();
+        $currency = $this->currencyPayload($store, $connection, $advertiserId);
+        $coverage = $this->coveragePayload($store, $connection, $from, $to, $advertiserId);
+        $sharedSpend = $store ? $this->bindings->advertiserSharedAcrossStores($advertiserId, $store->id) : false;
+
+        $rows = $entities->map(function (array $entity) use ($store, $ads, $touches, $context, $fromAt, $toAt, $currency, $coverage, $sharedSpend) {
+            return $this->rowFor($store, $entity, $ads, $touches, $context, $fromAt, $toAt, $currency, $coverage, $sharedSpend);
+        })->values();
 
         return [
             'rows' => $rows,
             'touches' => $touches,
-            'union' => $this->unionMetrics($store, $touches, $from, $to),
+            'context' => $context,
             'warning' => $warning,
+            'sync' => [
+                'status' => $connection->sync_status,
+                'catalog_status' => $connection->catalog_sync_status,
+                'report_status' => $connection->report_sync_status,
+                'last_success_at' => $connection->last_success_at?->toIso8601String(),
+                'error' => $connection->sync_error,
+                'incomplete' => (bool) ($connection->range_incomplete ?? false) || in_array($connection->sync_status, ['partial', 'failed', 'pending'], true),
+            ],
+            'coverage' => $coverage,
+            'currency' => $currency,
+            'shared_spend' => $sharedSpend,
         ];
+    }
+
+    /**
+     * @param  Collection<int, ExternalTouch>  $touches
+     * @return array<string, mixed>
+     */
+    protected function loadContext(?Store $store, Collection $touches, Carbon $fromAt, Carbon $toAt, string $advertiserId): array
+    {
+        $empty = [
+            'sessions' => collect(),
+            'allTouchesBySession' => collect(),
+            'eventsBySession' => collect(),
+            'orders' => collect(),
+            'history' => collect(),
+            'orderSessionIds' => [],
+            'attribution' => [],
+            'trackingAvailable' => false,
+        ];
+        if (! $store) {
+            return $empty;
+        }
+
+        $sessionIds = $touches->pluck('tracking_session_id')->unique()->filter()->values();
+        $sessions = $sessionIds->isEmpty()
+            ? collect()
+            : TrackingSession::query()
+                ->where('store_id', $store->id)
+                ->whereIn('id', $sessionIds)
+                ->with(['eventLogs', 'pageViews'])
+                ->get()
+                ->keyBy('id');
+
+        $allTouchesBySession = $sessionIds->isEmpty()
+            ? collect()
+            : ExternalTouch::query()
+                ->where('store_id', $store->id)
+                ->whereIn('tracking_session_id', $sessionIds)
+                ->orderBy('occurred_at')
+                ->orderBy('id')
+                ->get()
+                ->groupBy('tracking_session_id');
+
+        $eventsBySession = $sessionIds->isEmpty()
+            ? collect()
+            : EventLog::query()
+                ->whereIn('tracking_session_id', $sessionIds)
+                ->orderBy('occurred_at')
+                ->orderBy('id')
+                ->get()
+                ->groupBy('tracking_session_id');
+
+        $identityIds = $touches->pluck('identity_id')->filter()->unique()->values();
+        $history = $identityIds->isEmpty()
+            ? collect()
+            : TrackingSession::query()
+                ->where('store_id', $store->id)
+                ->whereIn('identity_id', $identityIds)
+                ->orderBy('started_at')
+                ->orderBy('id')
+                ->get()
+                ->groupBy('identity_id');
+
+        $historySessionIds = $history->flatten(1)->pluck('id')->unique()->values();
+        $historyTouches = $historySessionIds->isEmpty()
+            ? collect()
+            : ExternalTouch::query()
+                ->where('store_id', $store->id)
+                ->whereIn('tracking_session_id', $historySessionIds)
+                ->orderBy('occurred_at')
+                ->orderBy('id')
+                ->get()
+                ->groupBy('tracking_session_id');
+
+        $orders = $identityIds->isEmpty()
+            ? collect()
+            : Order::query()
+                ->where('store_id', $store->id)
+                ->whereIn('identity_id', $identityIds)
+                ->whereNotNull('ordered_at')
+                ->with('items')
+                ->get();
+
+        $orderSessionIds = [];
+        foreach ($orders as $order) {
+            if ($order->tracking_session_id && $this->eligibility->isEligiblePurchase($order)) {
+                $orderSessionIds[(int) $order->tracking_session_id] = true;
+            }
+        }
+
+        $attribution = [];
+        foreach ($orders as $order) {
+            if (! $this->eligibility->isEligiblePurchase($order)) {
+                continue;
+            }
+            $sessionsForIdentity = ($history->get($order->identity_id) ?? collect())->all();
+            $first = $this->attribution->firstTouch($order, $sessionsForIdentity);
+            if (! $first) {
+                continue;
+            }
+            $winner = $this->winningTouch($historyTouches->get($first->id) ?? collect(), $order->ordered_at);
+            $attribution[$order->id] = [
+                'order' => $order,
+                'session' => $first,
+                'touch' => $winner,
+                'in_period' => $this->attribution->inPeriod($first, $fromAt, $toAt),
+            ];
+        }
+
+        $trackingStarted = $store->tracking_started_at
+            ?? TrackingSession::query()->where('store_id', $store->id)->min('started_at');
+
+        return [
+            'sessions' => $sessions,
+            'allTouchesBySession' => $allTouchesBySession,
+            'historyTouches' => $historyTouches,
+            'eventsBySession' => $eventsBySession,
+            'orders' => $orders,
+            'history' => $history,
+            'orderSessionIds' => $orderSessionIds,
+            'attribution' => $attribution,
+            'trackingAvailable' => $trackingStarted !== null,
+            'trackingStarted' => $trackingStarted,
+            'advertiserId' => $advertiserId,
+        ];
+    }
+
+    /**
+     * @param  Collection<int, ExternalTouch>  $sessionTouches
+     */
+    protected function winningTouch(Collection $sessionTouches, mixed $orderedAt): ?ExternalTouch
+    {
+        $eligible = $sessionTouches
+            ->filter(function (ExternalTouch $touch) use ($orderedAt) {
+                if (in_array($touch->mapping_status, ['conflict', 'unmatched'], true)) {
+                    return false;
+                }
+                if (! $touch->occurred_at || ! $orderedAt) {
+                    return false;
+                }
+
+                return $touch->occurred_at->lte($orderedAt);
+            })
+            ->sortBy([
+                ['occurred_at', 'asc'],
+                ['id', 'asc'],
+            ])
+            ->values();
+
+        return $eligible->first();
     }
 
     /**
@@ -173,12 +392,14 @@ class TikTokCampaignReport
                 'ad_id' => (string) $ad['ad_id'],
                 'status' => $ad['ad_status'] ?? null,
                 'landing_page_url' => $ad['landing_page_url'] ?? null,
+                'landing_page_urls' => array_values(array_filter([(string) ($ad['landing_page_url'] ?? '')])),
             ])->values();
         }
 
         if ($level === 'adgroup') {
             return $ads->groupBy('adgroup_id')->map(function (Collection $group, $adgroupId) {
                 $first = $group->first();
+                $urls = $group->pluck('landing_page_url')->filter()->unique()->values()->all();
 
                 return [
                     'id' => (string) $adgroupId,
@@ -188,13 +409,15 @@ class TikTokCampaignReport
                     'adgroup_id' => (string) $adgroupId,
                     'ad_id' => null,
                     'status' => $first['adgroup_status'] ?? null,
-                    'landing_page_url' => $first['landing_page_url'] ?? null,
+                    'landing_page_url' => $urls[0] ?? null,
+                    'landing_page_urls' => $urls,
                 ];
             })->filter(fn (array $row) => $row['id'] !== '')->values();
         }
 
         return $ads->groupBy('campaign_id')->map(function (Collection $group, $campaignId) {
             $first = $group->first();
+            $urls = $group->pluck('landing_page_url')->filter()->unique()->values()->all();
 
             return [
                 'id' => (string) $campaignId,
@@ -204,7 +427,8 @@ class TikTokCampaignReport
                 'adgroup_id' => null,
                 'ad_id' => null,
                 'status' => $first['campaign_status'] ?? null,
-                'landing_page_url' => $first['landing_page_url'] ?? null,
+                'landing_page_url' => $urls[0] ?? null,
+                'landing_page_urls' => $urls,
             ];
         })->filter(fn (array $row) => $row['id'] !== '')->values();
     }
@@ -213,10 +437,23 @@ class TikTokCampaignReport
      * @param  array<string, mixed>  $entity
      * @param  Collection<int, array<string, mixed>>  $ads
      * @param  Collection<int, ExternalTouch>  $touches
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $currency
+     * @param  array<string, mixed>  $coverage
      * @return array<string, mixed>
      */
-    protected function rowFor(?Store $store, array $entity, Collection $ads, Collection $touches, string $from, string $to): array
-    {
+    protected function rowFor(
+        ?Store $store,
+        array $entity,
+        Collection $ads,
+        Collection $touches,
+        array $context,
+        Carbon $fromAt,
+        Carbon $toAt,
+        array $currency,
+        array $coverage,
+        bool $sharedSpend
+    ): array {
         $scopeAds = $ads->filter(function (array $ad) use ($entity) {
             if ($entity['level'] === 'ad') {
                 return (string) $ad['ad_id'] === (string) $entity['ad_id'];
@@ -230,10 +467,22 @@ class TikTokCampaignReport
 
         $tiktok = $this->tiktokTotals($scopeAds);
         $scopeTouches = $touches->filter(fn (ExternalTouch $touch) => $this->touchInScope($touch, $entity));
-        $tracking = $this->trackingTotals($store, $scopeTouches, $from, $to);
-        $spend = $tiktok['spend'];
-        $tracking['cpa'] = ($spend !== null && $tracking['orders']) ? round($spend / $tracking['orders'], 4) : null;
-        $tracking['roas'] = ($spend) ? round($tracking['sales'] / $spend, 4) : null;
+        $tracking = $this->trackingTotals($store, $scopeTouches, $entity, $context, $fromAt, $toAt, $coverage);
+        $spend = $sharedSpend ? null : $tiktok['spend'];
+        $trackingSpend = $this->trackingSpend($spend, $coverage, $currency, $sharedSpend);
+        $tracking['cpa'] = ($trackingSpend !== null && $tracking['orders']) ? round($trackingSpend / $tracking['orders'], 4) : null;
+        $sameCurrency = $currency['compatible'] ?? false;
+        $tracking['roas'] = ($sameCurrency && $trackingSpend && $tracking['sales'] !== null)
+            ? round($tracking['sales'] / $trackingSpend, 4)
+            : null;
+        $tracking['cpa_currency'] = $currency['advertiser'];
+        $tracking['unavailable'] = $tracking['unavailable'] ?? [];
+        if ($sharedSpend) {
+            $tracking['unavailable']['cpa'] = 'shared_spend';
+            $tracking['unavailable']['roas'] = 'shared_spend';
+        } elseif (! $sameCurrency) {
+            $tracking['unavailable']['roas'] = 'currency_mismatch';
+        }
 
         return array_merge($entity, $tracking, [
             'status_key' => $this->statusKey($entity['status'] ?? null),
@@ -242,6 +491,16 @@ class TikTokCampaignReport
             'spend' => $tiktok['spend'],
             'impressions' => $tiktok['impressions'],
             'clicks' => $tiktok['clicks'],
+            'landing_page_views' => $tiktok['landing_page_views'],
+            'landing_page_view_rate' => $tiktok['landing_page_view_rate'],
+            'cost_per_landing_page_view' => $tiktok['cost_per_landing_page_view'],
+            'purchase_value' => $tiktok['purchase_value'],
+            'tiktok_add_to_cart' => $tiktok['add_to_cart'],
+            'tiktok_initiate_checkout' => $tiktok['initiate_checkout'],
+            'complete_payment' => $tiktok['complete_payment'],
+            'tiktok_conversion_rate' => $tiktok['tiktok_conversion_rate'],
+            'tiktok_cpa' => $tiktok['cost_per_complete_payment'],
+            'tiktok_roas' => $tiktok['roas'],
             'sales' => $tracking['sales'],
             'orders' => $tracking['orders'],
         ]);
@@ -256,21 +515,28 @@ class TikTokCampaignReport
         $spend = $this->sumNullable($ads, 'spend');
         $impressions = $this->sumNullable($ads, 'impressions');
         $clicks = $this->sumNullable($ads, 'clicks');
+        $lpv = $this->sumNullable($ads, 'landing_page_views');
         $purchases = $this->sumNullable($ads, 'complete_payment');
         $purchaseValue = $this->sumNullable($ads, 'purchase_value');
+        $cart = $this->sumNullable($ads, 'add_to_cart');
+        $checkout = $this->sumNullable($ads, 'initiate_checkout');
 
         return [
             'spend' => $spend,
             'cpm' => ($spend !== null && $impressions) ? round(($spend / $impressions) * 1000, 4) : null,
             'impressions' => $impressions,
             'clicks' => $clicks,
+            'landing_page_views' => $lpv,
+            'landing_page_view_rate' => ($lpv !== null && $impressions) ? round(($lpv / $impressions) * 100, 4) : null,
+            'cost_per_landing_page_view' => ($spend !== null && $lpv) ? round($spend / $lpv, 4) : null,
             'cpc' => ($spend !== null && $clicks) ? round($spend / $clicks, 4) : null,
             'ctr' => ($clicks !== null && $impressions) ? round(($clicks / $impressions) * 100, 4) : null,
-            'add_to_cart' => $this->sumNullable($ads, 'add_to_cart'),
-            'initiate_checkout' => $this->sumNullable($ads, 'initiate_checkout'),
+            'add_to_cart' => $cart,
+            'initiate_checkout' => $checkout,
             'complete_payment' => $purchases,
             'purchase_value' => $purchaseValue,
-            'conversion_rate' => ($purchases !== null && $clicks) ? round(($purchases / $clicks) * 100, 4) : null,
+            'conversion_rate' => ($purchases !== null && $lpv) ? round(($purchases / $lpv) * 100, 4) : null,
+            'tiktok_conversion_rate' => ($purchases !== null && $lpv) ? round(($purchases / $lpv) * 100, 4) : null,
             'cost_per_complete_payment' => ($spend !== null && $purchases) ? round($spend / $purchases, 4) : null,
             'roas' => ($purchaseValue !== null && $spend) ? round($purchaseValue / $spend, 4) : null,
         ];
@@ -278,48 +544,88 @@ class TikTokCampaignReport
 
     /**
      * @param  Collection<int, ExternalTouch>  $touches
+     * @param  array<string, mixed>  $entity
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $coverage
      * @return array<string, mixed>
      */
-    protected function trackingTotals(?Store $store, Collection $touches, string $from, string $to): array
-    {
+    protected function trackingTotals(
+        ?Store $store,
+        Collection $touches,
+        array $entity,
+        array $context,
+        Carbon $fromAt,
+        Carbon $toAt,
+        array $coverage
+    ): array {
+        $unavailable = ! $store || ! ($context['trackingAvailable'] ?? false) || ($coverage['tracking_unavailable'] ?? false);
+        $emptyValue = $unavailable ? null : 0;
         $empty = [
-            'unique_visitors' => 0,
-            'visits' => 0,
-            'engaged_count' => 0,
+            'unique_visitors' => $emptyValue,
+            'visits' => $emptyValue,
+            'engaged_count' => $emptyValue,
             'engaged_rate' => null,
             'bounce_rate' => null,
-            'stayed_10s' => 0,
-            'scroll_50' => 0,
-            'whatsapp_clicks' => 0,
-            'add_to_cart' => 0,
-            'checkout_reached' => 0,
-            'buyers' => 0,
-            'orders' => 0,
+            'stayed_10s' => $emptyValue,
+            'scroll_50' => $emptyValue,
+            'stayed_10s_unique_visitors' => $emptyValue,
+            'scroll_50_unique_visitors' => $emptyValue,
+            'whatsapp_clicks' => $emptyValue,
+            'add_to_cart' => $emptyValue,
+            'checkout_reached' => $emptyValue,
+            'buyers' => $emptyValue,
+            'orders' => $emptyValue,
             'conversion_rate' => null,
-            'sales' => 0.0,
+            'sales' => $unavailable ? null : 0.0,
             'cpa' => null,
             'roas' => null,
+            'order_ids' => [],
+            'identity_ids' => [],
+            'session_ids' => [],
+            'engaged_session_ids' => [],
+            'buyer_ids' => [],
+            'stayed_ids' => [],
+            'scroll_ids' => [],
+            'whatsapp_ids' => [],
+            'cart_ids' => [],
+            'checkout_ids' => [],
+            'unavailable' => $unavailable ? ['tracking' => 'unavailable'] : [],
         ];
-        if (! $store || $touches->isEmpty()) {
+        if (! $store || $unavailable) {
+            return $empty;
+        }
+        if ($touches->isEmpty()) {
             return $empty;
         }
 
         $sessionIds = $touches->pluck('tracking_session_id')->unique()->filter()->values();
-        $sessions = TrackingSession::query()
-            ->whereIn('id', $sessionIds)
-            ->with(['eventLogs', 'pageViews'])
-            ->get();
+        $sessions = $sessionIds->map(fn ($id) => $context['sessions']->get($id))->filter();
         $identityIds = $touches->pluck('identity_id')->filter()->unique()->values();
         $unique = $identityIds->count();
         $visits = $sessions->count();
-        $engaged = $sessions->filter(fn (TrackingSession $session) => $this->isCampaignEngaged($session))->count();
-        $stayed = $sessions->filter(fn (TrackingSession $session) => $this->accounting->visibleDurationSeconds($session) >= 10)->count();
-        $scroll = $sessions->filter(fn (TrackingSession $session) => $session->eventLogs->contains('type', 'scroll_50'))->count();
 
-        $whatsapp = $this->distinctIdentitiesForEvent($store, $touches, 'whatsapp_click');
-        $cart = $this->distinctIdentitiesForEvent($store, $touches, 'add_to_cart');
-        $checkout = $this->distinctIdentitiesForEvent($store, $touches, 'checkout_reached');
-        $sales = $this->attributedSales($store, $touches, $from, $to);
+        $engagedIds = [];
+        $stayedIds = [];
+        $scrollIds = [];
+        foreach ($sessions as $session) {
+            $scope = $this->scopeWindow($session, $entity, $context);
+            if ($this->isCampaignEngaged($session, $scope, $context)) {
+                $engagedIds[(int) $session->id] = true;
+            }
+            if ($this->stayedInScope($session, $scope) && $session->identity_id) {
+                $stayedIds[(int) $session->identity_id] = true;
+            }
+            if ($this->scrolledInScope($session, $scope, $context) && $session->identity_id) {
+                $scrollIds[(int) $session->identity_id] = true;
+            }
+        }
+
+        $whatsappIds = $this->distinctIdentitiesForEvent($touches, $entity, $context, 'whatsapp_click');
+        $cartIds = $this->distinctIdentitiesForEvent($touches, $entity, $context, 'add_to_cart');
+        $checkoutIds = $this->distinctIdentitiesForEvent($touches, $entity, $context, 'checkout_reached');
+        $sales = $this->attributedSales($touches, $entity, $context);
+
+        $engaged = count($engagedIds);
 
         return [
             'unique_visitors' => $unique,
@@ -327,11 +633,13 @@ class TikTokCampaignReport
             'engaged_count' => $engaged,
             'engaged_rate' => $visits > 0 ? round(($engaged / $visits) * 100, 2) : null,
             'bounce_rate' => $visits > 0 ? round((($visits - $engaged) / $visits) * 100, 2) : null,
-            'stayed_10s' => $stayed,
-            'scroll_50' => $scroll,
-            'whatsapp_clicks' => $whatsapp,
-            'add_to_cart' => $cart,
-            'checkout_reached' => $checkout,
+            'stayed_10s' => count($stayedIds),
+            'scroll_50' => count($scrollIds),
+            'stayed_10s_unique_visitors' => count($stayedIds),
+            'scroll_50_unique_visitors' => count($scrollIds),
+            'whatsapp_clicks' => count($whatsappIds),
+            'add_to_cart' => count($cartIds),
+            'checkout_reached' => count($checkoutIds),
             'buyers' => $sales['buyers'],
             'orders' => $sales['orders'],
             'conversion_rate' => $unique > 0 ? round(($sales['buyers'] / $unique) * 100, 2) : null,
@@ -339,66 +647,167 @@ class TikTokCampaignReport
             'cpa' => null,
             'roas' => null,
             'order_ids' => $sales['order_ids'],
+            'identity_ids' => $identityIds->all(),
+            'session_ids' => $sessionIds->all(),
+            'engaged_session_ids' => array_keys($engagedIds),
+            'buyer_ids' => $sales['buyer_ids'],
+            'stayed_ids' => array_keys($stayedIds),
+            'scroll_ids' => array_keys($scrollIds),
+            'whatsapp_ids' => array_keys($whatsappIds),
+            'cart_ids' => array_keys($cartIds),
+            'checkout_ids' => array_keys($checkoutIds),
+            'unavailable' => [],
         ];
     }
 
     /**
-     * @param  Collection<int, ExternalTouch>  $touches
-     * @return array{orders: int, buyers: int, sales: float, order_ids: list<int>}
+     * @param  array<string, mixed>  $entity
+     * @param  array<string, mixed>  $context
+     * @return array{start: ?Carbon, end: ?Carbon, complete: bool}
      */
-    protected function attributedSales(?Store $store, Collection $touches, string $from, string $to): array
+    protected function scopeWindow(TrackingSession $session, array $entity, array $context): array
     {
-        $empty = ['orders' => 0, 'buyers' => 0, 'sales' => 0.0, 'order_ids' => []];
-        if (! $store) {
-            return $empty;
+        $sessionTouches = ($context['allTouchesBySession']->get($session->id) ?? collect())->values();
+        $inScope = $sessionTouches->filter(fn (ExternalTouch $touch) => $this->touchInScope($touch, $entity))->values();
+        if ($inScope->isEmpty()) {
+            return ['start' => null, 'end' => null, 'complete' => false];
         }
 
-        $fromAt = Carbon::parse($from)->startOfDay();
-        $toAt = Carbon::parse($to)->endOfDay();
-        $identityIds = $touches->pluck('identity_id')->filter()->unique()->values();
-        if ($identityIds->isEmpty()) {
-            return $empty;
+        $start = $inScope->first()->occurred_at;
+        $next = $sessionTouches->first(function (ExternalTouch $touch) use ($start) {
+            return $touch->occurred_at && $start && $touch->occurred_at->gt($start);
+        });
+
+        $laterOutOfScope = $sessionTouches->contains(function (ExternalTouch $touch) use ($entity, $start) {
+            return $touch->occurred_at && $start && $touch->occurred_at->gte($start) && ! $this->touchInScope($touch, $entity);
+        });
+
+        return [
+            'start' => $start,
+            'end' => $next?->occurred_at,
+            'complete' => true,
+            'mixed' => $laterOutOfScope || $sessionTouches->count() > $inScope->count(),
+        ];
+    }
+
+    /**
+     * @param  array{start: ?Carbon, end: ?Carbon, complete: bool, mixed?: bool}  $scope
+     * @param  array<string, mixed>  $context
+     */
+    protected function isCampaignEngaged(TrackingSession $session, array $scope, array $context): bool
+    {
+        if (! ($scope['complete'] ?? false)) {
+            return false;
         }
 
-        $orders = Order::query()
-            ->where('store_id', $store->id)
-            ->whereIn('identity_id', $identityIds)
-            ->whereNotNull('ordered_at')
-            ->with('items')
-            ->get();
+        $events = $context['eventsBySession']->get($session->id) ?? $session->eventLogs;
+        $inWindow = function ($at) use ($scope) {
+            if (! $at || ! $scope['start']) {
+                return false;
+            }
+            if ($at->lt($scope['start'])) {
+                return false;
+            }
+            if ($scope['end'] && $at->gte($scope['end'])) {
+                return false;
+            }
 
-        $history = TrackingSession::query()
-            ->where('store_id', $store->id)
-            ->whereIn('identity_id', $identityIds)
-            ->orderBy('started_at')
-            ->orderBy('id')
-            ->get()
-            ->groupBy('identity_id');
+            return true;
+        };
 
-        $touchBySession = ExternalTouch::query()
-            ->where('store_id', $store->id)
-            ->whereIn('identity_id', $identityIds)
-            ->orderBy('occurred_at')
-            ->get()
-            ->groupBy('tracking_session_id');
+        if ($events->contains(fn ($event) => $event->type === 'whatsapp_click' && $inWindow($event->occurred_at))) {
+            return true;
+        }
+        if ($events->contains(fn ($event) => $event->type === 'add_to_cart' && $inWindow($event->occurred_at))) {
+            return true;
+        }
+        if (($context['orderSessionIds'][(int) $session->id] ?? false) === true) {
+            $order = $context['orders']->first(fn (Order $item) => (int) $item->tracking_session_id === (int) $session->id);
+            if ($order && $inWindow($order->ordered_at)) {
+                return true;
+            }
+        }
 
+        return $this->stayedInScope($session, $scope) && $this->scrolledInScope($session, $scope, $context);
+    }
+
+    /**
+     * @param  array{start: ?Carbon, end: ?Carbon, mixed?: bool}  $scope
+     */
+    protected function stayedInScope(TrackingSession $session, array $scope): bool
+    {
+        if (! ($scope['mixed'] ?? false)) {
+            return $this->accounting->visibleDurationSeconds($session) >= 10;
+        }
+
+        $seconds = 0;
+        foreach ($session->pageViews as $pageView) {
+            if (! $pageView->viewed_at || ! $scope['start'] || $pageView->viewed_at->lt($scope['start'])) {
+                continue;
+            }
+            if ($scope['end'] && $pageView->viewed_at->gte($scope['end'])) {
+                continue;
+            }
+            $seconds += (int) ($pageView->duration_seconds ?? 0);
+        }
+
+        return $seconds >= 10;
+    }
+
+    /**
+     * @param  array{start: ?Carbon, end: ?Carbon, mixed?: bool}  $scope
+     * @param  array<string, mixed>  $context
+     */
+    protected function scrolledInScope(TrackingSession $session, array $scope, array $context): bool
+    {
+        $events = $context['eventsBySession']->get($session->id) ?? $session->eventLogs;
+        if (! ($scope['mixed'] ?? false)) {
+            return $events->contains('type', 'scroll_50');
+        }
+
+        return $events->contains(function ($event) use ($scope) {
+            if ($event->type !== 'scroll_50' || ! $event->occurred_at || ! $scope['start']) {
+                return false;
+            }
+            if ($event->occurred_at->lt($scope['start'])) {
+                return false;
+            }
+            if ($scope['end'] && $event->occurred_at->gte($scope['end'])) {
+                return false;
+            }
+
+            return true;
+        });
+    }
+
+    /**
+     * @param  Collection<int, ExternalTouch>  $touches
+     * @param  array<string, mixed>  $entity
+     * @param  array<string, mixed>  $context
+     * @return array{orders: int, buyers: int, sales: float, order_ids: list<int>, buyer_ids: list<int>}
+     */
+    protected function attributedSales(Collection $touches, array $entity, array $context): array
+    {
         $buyers = [];
         $sales = 0.0;
         $orderIds = [];
-        foreach ($orders as $order) {
-            if (! $this->eligibility->isEligiblePurchase($order)) {
+        $scopeTouchIds = $touches->pluck('id')->all();
+
+        foreach ($context['attribution'] as $item) {
+            if (! ($item['in_period'] ?? false)) {
                 continue;
             }
-            $sessions = ($history->get($order->identity_id) ?? collect())->all();
-            $first = $this->attribution->firstTouch($order, $sessions);
-            if (! $first || ! $this->attribution->inPeriod($first, $fromAt, $toAt)) {
+            $winner = $item['touch'] ?? null;
+            if (! $winner || ! in_array($winner->id, $scopeTouchIds, true)) {
                 continue;
             }
-            $firstTouches = $touchBySession->get($first->id) ?? collect();
-            $matched = $firstTouches->first(fn (ExternalTouch $touch) => $touches->contains('id', $touch->id));
-            if (! $matched) {
+            if (! $this->touchInScope($winner, $entity) && ! $touches->contains('id', $winner->id)) {
                 continue;
             }
+            if (! $this->touchInScope($winner, $entity)) {
+                continue;
+            }
+            $order = $item['order'];
             $orderIds[] = $order->id;
             $buyers[(int) $order->identity_id] = true;
             $sales += $this->eligibility->netOrderSales($order);
@@ -409,51 +818,43 @@ class TikTokCampaignReport
             'buyers' => count($buyers),
             'sales' => round($sales, 2),
             'order_ids' => $orderIds,
+            'buyer_ids' => array_map('intval', array_keys($buyers)),
         ];
     }
 
     /**
      * @param  Collection<int, ExternalTouch>  $touches
+     * @param  array<string, mixed>  $entity
+     * @param  array<string, mixed>  $context
+     * @return array<int, true>
      */
-    protected function distinctIdentitiesForEvent(Store $store, Collection $touches, string $type): int
+    protected function distinctIdentitiesForEvent(Collection $touches, array $entity, array $context, string $type): array
     {
-        $sessionIds = $touches->pluck('tracking_session_id')->unique()->values();
-        if ($sessionIds->isEmpty()) {
-            return 0;
-        }
-
-        $events = EventLog::query()
-            ->whereIn('tracking_session_id', $sessionIds)
-            ->where('type', $type)
-            ->orderBy('occurred_at')
-            ->get();
-
         $identities = [];
-        foreach ($events as $event) {
-            $active = $touches
-                ->filter(fn (ExternalTouch $touch) => (int) $touch->tracking_session_id === (int) $event->tracking_session_id
-                    && $touch->occurred_at->lte($event->occurred_at))
-                ->sortByDesc('occurred_at')
-                ->first();
-            if ($active?->identity_id) {
-                $identities[(int) $active->identity_id] = true;
+        $sessionIds = $touches->pluck('tracking_session_id')->unique()->values();
+
+        foreach ($sessionIds as $sessionId) {
+            $events = ($context['eventsBySession']->get($sessionId) ?? collect())
+                ->filter(fn ($event) => $event->type === $type);
+            $allTouches = $context['allTouchesBySession']->get($sessionId) ?? collect();
+            foreach ($events as $event) {
+                $active = $allTouches
+                    ->filter(fn (ExternalTouch $touch) => $touch->occurred_at && $event->occurred_at && $touch->occurred_at->lte($event->occurred_at))
+                    ->sortBy([
+                        ['occurred_at', 'desc'],
+                        ['id', 'desc'],
+                    ])
+                    ->first();
+                if (! $active || ! $this->touchInScope($active, $entity)) {
+                    continue;
+                }
+                if ($active->identity_id) {
+                    $identities[(int) $active->identity_id] = true;
+                }
             }
         }
 
-        return count($identities);
-    }
-
-    protected function isCampaignEngaged(TrackingSession $session): bool
-    {
-        if ($session->eventLogs->contains('type', 'whatsapp_click') || $session->eventLogs->contains('type', 'add_to_cart')) {
-            return true;
-        }
-        if ($session->orders()->exists()) {
-            return true;
-        }
-
-        return $this->accounting->visibleDurationSeconds($session) >= 10
-            && $session->eventLogs->contains('type', 'scroll_50');
+        return $identities;
     }
 
     /**
@@ -492,64 +893,227 @@ class TikTokCampaignReport
 
     /**
      * @param  Collection<int, array<string, mixed>>  $rows
-     * @param  array<string, mixed>  $union
+     * @return Collection<int, array<string, mixed>>
+     */
+    protected function sortRows(Collection $rows, string $sortBy, string $sortDir): Collection
+    {
+        $desc = $sortDir === 'desc';
+
+        return $rows->sort(function (array $left, array $right) use ($sortBy, $desc) {
+            $a = $this->sortValue($left, $sortBy);
+            $b = $this->sortValue($right, $sortBy);
+            $aMissing = $a === null || $a === '';
+            $bMissing = $b === null || $b === '';
+            if ($aMissing && $bMissing) {
+                return strcmp((string) $left['id'], (string) $right['id']);
+            }
+            if ($aMissing) {
+                return 1;
+            }
+            if ($bMissing) {
+                return -1;
+            }
+            if ($a == $b) {
+                return strcmp((string) $left['id'], (string) $right['id']);
+            }
+            $cmp = $a <=> $b;
+
+            return $desc ? -$cmp : $cmp;
+        })->values();
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     */
+    protected function sortValue(array $row, string $sortBy): mixed
+    {
+        if (array_key_exists($sortBy, $row) && ! is_array($row[$sortBy])) {
+            return $row[$sortBy];
+        }
+
+        return $row['tiktok'][$sortBy] ?? null;
+    }
+
+    /**
+     * @param  Collection<int, array<string, mixed>>  $rows
+     * @param  Collection<int, ExternalTouch>  $touches
+     * @param  array<string, mixed>  $built
+     * @param  array<string, mixed>  $filters
      * @return array<string, mixed>
      */
-    protected function summarize(Collection $rows, array $union): array
+    protected function summarize(?Store $store, Collection $rows, Collection $touches, array $built, array $filters): array
     {
-        $spend = $this->sumNullable($rows->map(fn (array $row) => ['spend' => $row['tiktok']['spend'] ?? null]), 'spend');
-        $impressions = $this->sumNullable($rows->map(fn (array $row) => ['impressions' => $row['tiktok']['impressions'] ?? null]), 'impressions');
-        $clicks = $this->sumNullable($rows->map(fn (array $row) => ['clicks' => $row['tiktok']['clicks'] ?? null]), 'clicks');
-        $purchaseValue = $this->sumNullable($rows->map(fn (array $row) => ['purchase_value' => $row['tiktok']['purchase_value'] ?? null]), 'purchase_value');
-        $purchases = $this->sumNullable($rows->map(fn (array $row) => ['complete_payment' => $row['tiktok']['complete_payment'] ?? null]), 'complete_payment');
+        $spend = $this->sumCompleteRows($rows, fn (array $row) => $row['tiktok']['spend'] ?? null);
+        $impressions = $this->sumCompleteRows($rows, fn (array $row) => $row['tiktok']['impressions'] ?? null);
+        $lpv = $this->sumCompleteRows($rows, fn (array $row) => $row['tiktok']['landing_page_views'] ?? null);
+        $purchaseValue = $this->sumCompleteRows($rows, fn (array $row) => $row['tiktok']['purchase_value'] ?? null);
+        $purchases = $this->sumCompleteRows($rows, fn (array $row) => $row['tiktok']['complete_payment'] ?? null);
+        $tiktokCart = $this->sumCompleteRows($rows, fn (array $row) => $row['tiktok']['add_to_cart'] ?? null);
+        $tiktokCheckout = $this->sumCompleteRows($rows, fn (array $row) => $row['tiktok']['initiate_checkout'] ?? null);
+
+        $union = $this->unionFromRows($rows, $built['coverage']);
+        $currency = $built['currency'];
+        $shared = $built['shared_spend'] ?? false;
+        $trackingSpend = $this->trackingSpend($shared ? null : $spend, $built['coverage'], $currency, $shared);
 
         return [
             'spend' => $spend,
             'impressions' => $impressions,
-            'clicks' => $clicks,
+            'clicks' => $this->sumCompleteRows($rows, fn (array $row) => $row['tiktok']['clicks'] ?? null),
+            'landing_page_views' => $lpv,
             'cpm' => ($spend !== null && $impressions) ? round(($spend / $impressions) * 1000, 4) : null,
-            'cpc' => ($spend !== null && $clicks) ? round($spend / $clicks, 4) : null,
-            'ctr' => ($clicks !== null && $impressions) ? round(($clicks / $impressions) * 100, 4) : null,
+            'landing_page_view_rate' => ($lpv !== null && $impressions) ? round(($lpv / $impressions) * 100, 4) : null,
+            'cost_per_landing_page_view' => ($spend !== null && $lpv) ? round($spend / $lpv, 4) : null,
+            'cpc' => null,
+            'ctr' => null,
             'purchase_value' => $purchaseValue,
             'complete_payment' => $purchases,
+            'tiktok_add_to_cart' => $tiktokCart,
+            'tiktok_initiate_checkout' => $tiktokCheckout,
+            'tiktok_conversion_rate' => ($purchases !== null && $lpv) ? round(($purchases / $lpv) * 100, 4) : null,
+            'tiktok_cpa' => ($spend !== null && $purchases) ? round($spend / $purchases, 4) : null,
             'tiktok_roas' => ($purchaseValue !== null && $spend) ? round($purchaseValue / $spend, 4) : null,
             'unique_visitors' => $union['unique_visitors'],
+            'visits' => $union['visits'],
+            'engaged_count' => $union['engaged_count'],
+            'engaged_rate' => $union['engaged_rate'],
+            'bounce_rate' => $union['bounce_rate'],
+            'stayed_10s_unique_visitors' => $union['stayed_10s_unique_visitors'],
+            'scroll_50_unique_visitors' => $union['scroll_50_unique_visitors'],
+            'stayed_10s' => $union['stayed_10s_unique_visitors'],
+            'scroll_50' => $union['scroll_50_unique_visitors'],
+            'whatsapp_clicks' => $union['whatsapp_clicks'],
+            'add_to_cart' => $union['add_to_cart'],
+            'checkout_reached' => $union['checkout_reached'],
             'buyers' => $union['buyers'],
             'orders' => $union['orders'],
             'sales' => $union['sales'],
-            'conversion_rate' => $union['unique_visitors'] > 0 ? round(($union['buyers'] / $union['unique_visitors']) * 100, 2) : null,
-            'cpa' => ($spend !== null && $union['orders']) ? round($spend / $union['orders'], 4) : null,
-            'roas' => ($union['sales'] !== null && $spend) ? round($union['sales'] / $spend, 4) : null,
+            'conversion_rate' => $union['conversion_rate'],
+            'cpa' => ($trackingSpend !== null && $union['orders']) ? round($trackingSpend / $union['orders'], 4) : null,
+            'roas' => (($currency['compatible'] ?? false) && $trackingSpend && $union['sales'] !== null)
+                ? round($union['sales'] / $trackingSpend, 4)
+                : null,
         ];
     }
 
     /**
-     * @param  Collection<int, ExternalTouch>  $touches
+     * @param  Collection<int, array<string, mixed>>  $rows
+     * @param  array<string, mixed>  $coverage
      * @return array<string, mixed>
      */
-    protected function unionMetrics(?Store $store, Collection $touches, string $from, string $to): array
+    protected function unionFromRows(Collection $rows, array $coverage): array
     {
-        $tracking = $this->trackingTotals($store, $touches, $from, $to);
+        if ($coverage['tracking_unavailable'] ?? false) {
+            return [
+                'unique_visitors' => null,
+                'visits' => null,
+                'engaged_count' => null,
+                'engaged_rate' => null,
+                'bounce_rate' => null,
+                'stayed_10s_unique_visitors' => null,
+                'scroll_50_unique_visitors' => null,
+                'whatsapp_clicks' => null,
+                'add_to_cart' => null,
+                'checkout_reached' => null,
+                'buyers' => null,
+                'orders' => null,
+                'sales' => null,
+                'conversion_rate' => null,
+            ];
+        }
+
+        $identities = [];
+        $sessions = [];
+        $engaged = [];
+        $stayed = [];
+        $scroll = [];
+        $whatsapp = [];
+        $cart = [];
+        $checkout = [];
+        $buyers = [];
+        $orders = [];
+        $sales = 0.0;
+        $salesKnown = true;
+
+        foreach ($rows as $row) {
+            foreach ($row['identity_ids'] ?? [] as $id) {
+                $identities[(int) $id] = true;
+            }
+            foreach ($row['session_ids'] ?? [] as $id) {
+                $sessions[(int) $id] = true;
+            }
+            foreach ($row['engaged_session_ids'] ?? [] as $id) {
+                $engaged[(int) $id] = true;
+            }
+            foreach ($row['stayed_ids'] ?? [] as $id) {
+                $stayed[(int) $id] = true;
+            }
+            foreach ($row['scroll_ids'] ?? [] as $id) {
+                $scroll[(int) $id] = true;
+            }
+            foreach ($row['whatsapp_ids'] ?? [] as $id) {
+                $whatsapp[(int) $id] = true;
+            }
+            foreach ($row['cart_ids'] ?? [] as $id) {
+                $cart[(int) $id] = true;
+            }
+            foreach ($row['checkout_ids'] ?? [] as $id) {
+                $checkout[(int) $id] = true;
+            }
+            foreach ($row['buyer_ids'] ?? [] as $id) {
+                $buyers[(int) $id] = true;
+            }
+            foreach ($row['order_ids'] ?? [] as $id) {
+                $orders[(int) $id] = true;
+            }
+            if ($row['sales'] === null) {
+                $salesKnown = false;
+            }
+        }
+
+        $seenOrders = [];
+        $sales = 0.0;
+        foreach ($rows as $row) {
+            foreach ($row['order_ids'] ?? [] as $orderId) {
+                $seenOrders[(int) $orderId] = true;
+            }
+        }
+        // Sales are unique by order; summing row sales is valid after attribution fix.
+        $sales = $salesKnown ? round($rows->sum(fn (array $row) => (float) ($row['sales'] ?? 0)), 2) : null;
+        $visitCount = count($sessions);
+        $engagedCount = count($engaged);
+        $unique = count($identities);
+        $buyerCount = count($buyers);
 
         return [
-            'unique_visitors' => $tracking['unique_visitors'],
-            'buyers' => $tracking['buyers'],
-            'orders' => $tracking['orders'],
-            'sales' => $tracking['sales'],
+            'unique_visitors' => $unique,
+            'visits' => $visitCount,
+            'engaged_count' => $engagedCount,
+            'engaged_rate' => $visitCount > 0 ? round(($engagedCount / $visitCount) * 100, 2) : null,
+            'bounce_rate' => $visitCount > 0 ? round((($visitCount - $engagedCount) / $visitCount) * 100, 2) : null,
+            'stayed_10s_unique_visitors' => count($stayed),
+            'scroll_50_unique_visitors' => count($scroll),
+            'whatsapp_clicks' => count($whatsapp),
+            'add_to_cart' => count($cart),
+            'checkout_reached' => count($checkout),
+            'buyers' => $buyerCount,
+            'orders' => count($orders),
+            'sales' => $sales,
+            'conversion_rate' => $unique > 0 ? round(($buyerCount / $unique) * 100, 2) : null,
         ];
     }
 
     /**
      * @param  Collection<int, ExternalTouch>  $touches
+     * @param  array<string, mixed>  $built
      * @return array{products: list<array<string, mixed>>, customers: list<array<string, mixed>>}
      */
-    protected function contribution(?Store $store, Collection $touches, string $from, string $to): array
+    protected function contribution(?Store $store, Collection $touches, array $built): array
     {
         if (! $store || $touches->isEmpty()) {
             return ['products' => [], 'customers' => []];
         }
 
-        $fromAt = Carbon::parse($from)->startOfDay();
         $identityIds = $touches->pluck('identity_id')->filter()->unique()->values();
         $orders = Order::query()
             ->where('store_id', $store->id)
@@ -666,15 +1230,141 @@ class TikTokCampaignReport
     }
 
     /**
+     * @param  array<string, mixed>  $row
+     * @return array<string, mixed>
+     */
+    protected function publicRow(array $row): array
+    {
+        unset(
+            $row['identity_ids'],
+            $row['session_ids'],
+            $row['engaged_session_ids'],
+            $row['buyer_ids'],
+            $row['stayed_ids'],
+            $row['scroll_ids'],
+            $row['whatsapp_ids'],
+            $row['cart_ids'],
+            $row['checkout_ids'],
+            $row['order_ids'],
+            $row['landing_page_urls']
+        );
+
+        return $row;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function currencyPayload(?Store $store, TiktokConnection $connection, string $advertiserId): array
+    {
+        $profile = $this->bindings->profileFor($connection, $advertiserId);
+        $storeCurrency = $store ? $this->bindings->storeCurrency($store) : null;
+        $advertiser = $profile['currency'] ? strtoupper((string) $profile['currency']) : null;
+        $compatible = $advertiser !== null && $storeCurrency !== null && $advertiser === $storeCurrency;
+
+        return [
+            'advertiser' => $advertiser,
+            'store' => $storeCurrency,
+            'compatible' => $compatible,
+            'timezone' => $profile['timezone'],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function coveragePayload(?Store $store, TiktokConnection $connection, string $from, string $to, string $advertiserId): array
+    {
+        $trackingStarted = $store?->tracking_started_at
+            ?? ($store ? TrackingSession::query()->where('store_id', $store->id)->min('started_at') : null);
+        $tiktokFrom = TiktokAdInsightDate::earliest($connection, $advertiserId);
+        $trackingFrom = $trackingStarted ? Carbon::parse($trackingStarted)->timezone(config('tatabu.analytics_timezone', 'Asia/Riyadh'))->toDateString() : null;
+        [$fromAt] = VisitReportPeriod::bounds($from, $to);
+        $trackingUnavailable = $trackingFrom === null || Carbon::parse($to, config('tatabu.analytics_timezone', 'Asia/Riyadh'))->endOfDay()->lt(Carbon::parse($trackingFrom));
+
+        return [
+            'tiktok_from' => $tiktokFrom,
+            'tracking_from' => $trackingFrom,
+            'tracking_unavailable' => $trackingUnavailable && $store !== null && $trackingFrom === null,
+            'overlap_from' => $trackingFrom && $from < $trackingFrom ? $trackingFrom : $from,
+            'requested_from' => $from,
+            'timezone_mismatch' => filled($connection->timezone) && $connection->timezone !== config('tatabu.analytics_timezone', 'Asia/Riyadh'),
+            'from_at' => $fromAt->toIso8601String(),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $coverage
+     * @param  array<string, mixed>  $currency
+     */
+    protected function trackingSpend(?float $spend, array $coverage, array $currency, bool $sharedSpend): ?float
+    {
+        if ($sharedSpend || $spend === null) {
+            return null;
+        }
+        if (($coverage['timezone_mismatch'] ?? false) === true) {
+            return null;
+        }
+        $requested = (string) ($coverage['requested_from'] ?? '');
+        $overlap = (string) ($coverage['overlap_from'] ?? '');
+        if ($requested !== '' && $overlap !== '' && $overlap > $requested) {
+            return null;
+        }
+
+        return $spend;
+    }
+
+    /**
      * @param  Collection<int, array<string, mixed>>  $rows
      */
     protected function sumNullable(Collection $rows, string $key): int|float|null
     {
+        if ($rows->isEmpty()) {
+            return null;
+        }
+        if ($rows->contains(fn (array $row) => ! array_key_exists($key, $row) || $row[$key] === null)) {
+            return $rows->every(fn (array $row) => ($row[$key] ?? null) === null) ? null : null;
+        }
+
         $values = $rows->pluck($key)->filter(fn ($value) => $value !== null);
         if ($values->isEmpty()) {
             return null;
         }
 
         return $values->sum();
+    }
+
+    /**
+     * @param  Collection<int, array<string, mixed>>  $rows
+     * @param  callable(array<string, mixed>): mixed  $getter
+     */
+    protected function sumCompleteRows(Collection $rows, callable $getter): int|float|null
+    {
+        if ($rows->isEmpty()) {
+            return null;
+        }
+        $sum = 0;
+        foreach ($rows as $row) {
+            $value = $getter($row);
+            if ($value === null) {
+                return null;
+            }
+            $sum += $value;
+        }
+
+        return $sum;
+    }
+}
+
+class TiktokAdInsightDate
+{
+    public static function earliest(TiktokConnection $connection, string $advertiserId): ?string
+    {
+        $value = \App\Models\TiktokAdInsight::query()
+            ->where('tiktok_connection_id', $connection->id)
+            ->where('advertiser_id', $advertiserId)
+            ->min('report_from');
+
+        return $value ? substr((string) $value, 0, 10) : null;
     }
 }
