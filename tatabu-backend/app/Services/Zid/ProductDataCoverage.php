@@ -44,7 +44,10 @@ class ProductDataCoverage
             return false;
         }
 
-        return $store->tracking_started_at->copy()->startOfDay()->lte($from->copy()->startOfDay());
+        $tz = $this->timezone();
+
+        return $store->tracking_started_at->copy()->timezone($tz)->startOfDay()
+            ->lte($from->copy()->timezone($tz)->startOfDay());
     }
 
     public function ordersCover(Store $store, Carbon $from, Carbon $to): bool
@@ -59,16 +62,43 @@ class ProductDataCoverage
         $neededTo = $to->gt(now()) ? now() : $to;
 
         return $store->orders_coverage_from->lte($from)
-            && $store->orders_coverage_to->gte($neededTo->copy()->startOfDay());
+            && $store->orders_coverage_to->gte($neededTo);
     }
 
     public function catalogReady(Store $store): bool
     {
-        if ($store->catalog_sync_status === 'complete' || $store->catalog_synced_at) {
+        if ($store->catalog_sync_status === 'complete') {
             return true;
         }
 
-        return $store->products()->exists();
+        return $store->catalog_synced_at !== null;
+    }
+
+    public function categoriesReady(Store $store, ?bool $catalog = null): bool
+    {
+        if ($store->catalog_sync_status === 'complete') {
+            return true;
+        }
+
+        $catalog ??= $this->catalogReady($store);
+
+        return $catalog && $store->categories()->exists();
+    }
+
+    public function inventoryReady(Store $store): bool
+    {
+        if (! $this->catalogReady($store)) {
+            return false;
+        }
+
+        $published = $store->products()->where('status', 'published');
+        if (! $published->exists()) {
+            return true;
+        }
+
+        return $published->where(function ($query) {
+            $query->whereNotNull('inventory_quantity')->orWhere('inventory_infinite', true);
+        })->exists();
     }
 
     /**
@@ -78,6 +108,7 @@ class ProductDataCoverage
     public function cardAvailability(Store $store, array $rules): array
     {
         $catalog = $this->catalogReady($store);
+        $inventory = $this->inventoryReady($store);
         $noview = $this->completedWindow((int) $rules['noview']);
         $behavior = $this->completedWindow((int) $rules['behaviorDays']);
         $interest = $this->completedWindow((int) $rules['interestDays']);
@@ -91,22 +122,24 @@ class ProductDataCoverage
         $ordersBehavior = $this->ordersCover($store, $behavior[0], $behavior[1]);
         $ordersInterest = $this->ordersCover($store, $interest[0], $interest[1]);
         $ordersChange = $this->ordersCover($store, $prior[0], $change[1]);
+        $catalogReason = $this->catalogReason($store, $catalog);
+        $ordersReason = $store->orders_sync_status === 'failed' ? 'orders_failed' : 'orders_pending';
 
         return [
-            'count' => $this->state($catalog, 'catalog_pending'),
-            'categories' => $this->state($catalog, 'catalog_pending'),
-            'empty' => $this->state($catalog, 'catalog_pending'),
-            'hidden' => $this->state($catalog, 'catalog_pending'),
-            'out' => $this->state($catalog && $ordersInterest, $catalog ? 'orders_pending' : 'catalog_pending'),
-            'noview' => $this->state($catalog && $trackingNoview, $catalog ? 'tracking_pending' : 'catalog_pending'),
-            'lowconv' => $this->state($trackingBehavior && $ordersBehavior, $trackingBehavior ? 'orders_pending' : 'tracking_pending'),
-            'cart' => $this->state($trackingBehavior && $ordersBehavior, $trackingBehavior ? 'orders_pending' : 'tracking_pending'),
-            'up' => $this->state($ordersChange, 'orders_pending'),
-            'down' => $this->state($ordersChange, 'orders_pending'),
+            'count' => $this->state($catalog, $catalogReason),
+            'categories' => $this->state($this->categoriesReady($store, $catalog), $catalog ? 'catalog_failed' : $catalogReason),
+            'empty' => $this->state($inventory, $catalog ? 'catalog_pending' : $catalogReason),
+            'hidden' => $this->state($catalog, $catalogReason),
+            'out' => $this->state($inventory && $ordersInterest, $inventory ? $ordersReason : ($catalog ? 'catalog_pending' : $catalogReason)),
+            'noview' => $this->state($catalog && $trackingNoview, $catalog ? 'tracking_pending' : $catalogReason),
+            'lowconv' => $this->state($trackingBehavior && $ordersBehavior, $trackingBehavior ? $ordersReason : 'tracking_pending'),
+            'cart' => $this->state($trackingBehavior && $ordersBehavior, $trackingBehavior ? $ordersReason : 'tracking_pending'),
+            'up' => $this->state($ordersChange, $ordersReason),
+            'down' => $this->state($ordersChange, $ordersReason),
             'visup' => $this->state($trackingChange, 'tracking_pending'),
-            'high' => $this->state($catalog && $trackingBehavior && $ordersBehavior, ! $trackingBehavior ? 'tracking_pending' : ($ordersBehavior ? 'catalog_pending' : 'orders_pending')),
-            'smallhigh' => $this->state($catalog && $trackingBehavior && $ordersBehavior, ! $trackingBehavior ? 'tracking_pending' : ($ordersBehavior ? 'catalog_pending' : 'orders_pending')),
-            'weak' => $this->state($catalog && $trackingBehavior && $ordersBehavior, ! $trackingBehavior ? 'tracking_pending' : ($ordersBehavior ? 'catalog_pending' : 'orders_pending')),
+            'high' => $this->state($catalog && $trackingBehavior && $ordersBehavior, ! $trackingBehavior ? 'tracking_pending' : ($ordersBehavior ? $catalogReason : $ordersReason)),
+            'smallhigh' => $this->state($catalog && $trackingBehavior && $ordersBehavior, ! $trackingBehavior ? 'tracking_pending' : ($ordersBehavior ? $catalogReason : $ordersReason)),
+            'weak' => $this->state($catalog && $trackingBehavior && $ordersBehavior, ! $trackingBehavior ? 'tracking_pending' : ($ordersBehavior ? $catalogReason : $ordersReason)),
             'bounce' => $this->state($trackingBehavior, 'tracking_pending'),
         ];
     }
@@ -117,9 +150,16 @@ class ProductDataCoverage
     public function completedWindow(int $days, int $shift = 0): array
     {
         $days = max(1, $days);
-        $end = now()->subDay()->endOfDay()->subDays($shift);
+        $tz = $this->timezone();
+        $end = now($tz)->subDay()->endOfDay()->subDays($shift);
+        $start = $end->copy()->startOfDay()->subDays($days - 1);
 
-        return [$end->copy()->startOfDay()->subDays($days - 1), $end];
+        return [$start->copy()->utc(), $end->copy()->utc()];
+    }
+
+    public function timezone(): string
+    {
+        return (string) config('tatabu.analytics_timezone', 'Asia/Riyadh');
     }
 
     /**
@@ -131,5 +171,16 @@ class ProductDataCoverage
             'ready' => $ready,
             'reason' => $ready ? null : $reason,
         ];
+    }
+
+    private function catalogReason(Store $store, bool $ready): string
+    {
+        if ($ready) {
+            return 'catalog_pending';
+        }
+
+        return in_array($store->catalog_sync_status, ['failed', 'partial'], true)
+            ? 'catalog_failed'
+            : 'catalog_pending';
     }
 }

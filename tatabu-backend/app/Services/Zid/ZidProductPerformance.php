@@ -12,6 +12,7 @@ use App\Models\TrackingSession;
 use App\Services\Tracking\EntryUrlNormalizer;
 use App\Services\Tracking\OrderEligibility;
 use App\Services\Tracking\VisitAccounting;
+use App\Services\Tracking\VisitReportPeriod;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 
@@ -107,7 +108,10 @@ class ZidProductPerformance
         $lookback = $this->lookbackStart($from, $rules, $soldDays, $forDetail);
         $sessions = TrackingSession::query()
             ->where('store_id', $store->id)
-            ->where('started_at', '>=', $lookback)
+            ->where(function ($query) use ($lookback) {
+                $query->where('started_at', '>=', $lookback)
+                    ->orWhere('last_activity_at', '>=', $lookback);
+            })
             ->with(['eventLogs', 'pageViews', 'trackingLink'])
             ->get();
 
@@ -171,12 +175,13 @@ class ZidProductPerformance
             $rules['dead'],
             30,
         );
-        $start = now()->subDays($days + 1)->startOfDay();
+        $tz = $this->coverage->timezone();
+        $start = now($tz)->subDays($days + 1)->startOfDay()->utc();
         if ($from->lt($start)) {
-            $start = $from->copy()->startOfDay();
+            $start = $from->copy();
         }
         if ($forDetail) {
-            $chartStart = now()->startOfDay()->subMonths(12);
+            $chartStart = now($tz)->startOfDay()->subMonths(12)->utc();
             if ($chartStart->lt($start)) {
                 $start = $chartStart;
             }
@@ -300,7 +305,7 @@ class ZidProductPerformance
             'visit_trend' => $this->changeRate($changeVisitors, $priorVisitors),
             'published_long_enough' => $product->status === 'published'
                 && $product->created_at
-                && $product->created_at->lte(now()->subDays(30)),
+                && $product->created_at->lte(now($this->coverage->timezone())->subDays(30)),
             'tracking_covered' => $this->coverage->trackingCovers($context['store'], $noView[0], $noView[1]),
             'change_covered' => $this->coverage->ordersCover($context['store'], $priorChange[0], $change[1]),
             'orders_change_covered' => $this->coverage->ordersCover($context['store'], $priorChange[0], $change[1]),
@@ -930,9 +935,11 @@ class ZidProductPerformance
     private function window(int $days, int $shift = 0): array
     {
         $days = max(1, $days);
-        $end = now()->endOfDay()->subDays($shift);
+        $tz = $this->coverage->timezone();
+        $end = now($tz)->endOfDay()->subDays($shift);
+        $start = $end->copy()->startOfDay()->subDays($days - 1);
 
-        return [$end->copy()->startOfDay()->subDays($days - 1), $end];
+        return [$start->copy()->utc(), $end->copy()->utc()];
     }
 
     /**
@@ -941,9 +948,7 @@ class ZidProductPerformance
     private function completedWindow(int $days, int $shift = 0): array
     {
         $days = max(1, $days);
-        $end = now()->subDay()->endOfDay()->subDays($shift);
-
-        return [$end->copy()->startOfDay()->subDays($days - 1), $end];
+        return $this->coverage->completedWindow($days, $shift);
     }
 
     /**
@@ -975,29 +980,18 @@ class ZidProductPerformance
      */
     private function chart(Product $product, array $context): array
     {
-        $start = now()->startOfDay()->subMonths(12);
-        $sessionsByDay = [];
-        foreach ($this->productSessions($product, $context) as $session) {
-            if (! $session->started_at || $session->started_at->lt($start)) {
-                continue;
-            }
-            $sessionsByDay[$session->started_at->toDateString()][] = $session;
-        }
-        $linesByDay = [];
-        foreach ($this->eligibleLines($this->productLines($product, $context)) as $line) {
-            $at = $line->order?->ordered_at;
-            if (! $at || $at->lt($start)) {
-                continue;
-            }
-            $linesByDay[$at->toDateString()][] = $line;
-        }
-
+        $tz = $this->coverage->timezone();
+        $start = now($tz)->startOfDay()->subMonths(12);
+        $end = now($tz)->startOfDay();
         $points = [];
-        for ($day = $start->copy(); $day->lte(now()->startOfDay()); $day->addDay()) {
+
+        for ($day = $start->copy(); $day->lte($end); $day->addDay()) {
             $key = $day->toDateString();
-            $daySessions = collect($sessionsByDay[$key] ?? []);
-            $dayLines = collect($linesByDay[$key] ?? []);
-            if ($daySessions->isEmpty() && $dayLines->isEmpty()) {
+            [$fromAt, $toAt] = VisitReportPeriod::bounds($key, $key);
+            $daySessions = $this->sessionsBetween($this->productSessions($product, $context), $fromAt, $toAt, $product);
+            $dayLines = $this->eligibleLines($this->linesBetween($this->productLines($product, $context), $fromAt, $toAt));
+            $cartIds = $this->cartIdentitiesBetween($context['sessions'], (string) $product->external_product_id, $fromAt, $toAt);
+            if ($daySessions->isEmpty() && $dayLines->isEmpty() && $cartIds === []) {
                 $points[] = $this->emptyPoint($key);
                 continue;
             }
@@ -1007,7 +1001,7 @@ class ZidProductPerformance
                 'quantity_sold' => $measured['quantity_sold'],
                 'sales' => $measured['sales'],
                 'unique_visitors' => $measured['unique_visitors'],
-                'add_to_cart' => $measured['add_to_cart'],
+                'add_to_cart' => count($cartIds),
                 'buyers' => $measured['buyers'],
                 'conversion_rate' => $measured['conversion_rate'],
                 'bounce_rate' => $measured['bounce_rate'],

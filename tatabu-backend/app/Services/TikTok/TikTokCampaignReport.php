@@ -6,6 +6,7 @@ use App\Models\EventLog;
 use App\Models\ExternalTouch;
 use App\Models\Order;
 use App\Models\Store;
+use App\Models\TiktokCatalogItem;
 use App\Models\TiktokConnection;
 use App\Models\TrackingSession;
 use App\Services\Tracking\FirstKnownSourceAttribution;
@@ -174,6 +175,7 @@ class TikTokCampaignReport
             $ads = collect();
             $warning = $e->getMessage();
         }
+        $connection->refresh();
 
         if ($ads->isEmpty() && $warning === null && $connection->sync_error) {
             $warning = $connection->sync_error;
@@ -199,7 +201,7 @@ class TikTokCampaignReport
             : collect();
 
         $context = $this->loadContext($store, $touches, $fromAt, $toAt, $advertiserId);
-        $entities = $this->entities($ads, $level);
+        $entities = $this->entities($ads, $level, $connection, (string) $advertiserId);
         $currency = $this->currencyPayload($store, $connection, $advertiserId);
         $coverage = $this->coveragePayload($store, $connection, $from, $to, $advertiserId);
         $sharedSpend = $store ? $this->bindings->advertiserSharedAcrossStores($advertiserId, $store->id) : false;
@@ -380,7 +382,19 @@ class TikTokCampaignReport
      * @param  Collection<int, array<string, mixed>>  $ads
      * @return Collection<int, array<string, mixed>>
      */
-    protected function entities(Collection $ads, string $level): Collection
+    protected function entities(Collection $ads, string $level, TiktokConnection $connection, string $advertiserId): Collection
+    {
+        $fromAds = $this->entitiesFromAds($ads, $level)->keyBy('id');
+        $fromCatalog = $this->entitiesFromCatalog($connection, $advertiserId, $level, $ads)->keyBy('id');
+
+        return $fromCatalog->union($fromAds)->values();
+    }
+
+    /**
+     * @param  Collection<int, array<string, mixed>>  $ads
+     * @return Collection<int, array<string, mixed>>
+     */
+    protected function entitiesFromAds(Collection $ads, string $level): Collection
     {
         if ($level === 'ad') {
             return $ads->map(fn (array $ad) => [
@@ -427,6 +441,46 @@ class TikTokCampaignReport
                 'adgroup_id' => null,
                 'ad_id' => null,
                 'status' => $first['campaign_status'] ?? null,
+                'landing_page_url' => $urls[0] ?? null,
+                'landing_page_urls' => $urls,
+            ];
+        })->filter(fn (array $row) => $row['id'] !== '')->values();
+    }
+
+    /**
+     * @param  Collection<int, array<string, mixed>>  $ads
+     * @return Collection<int, array<string, mixed>>
+     */
+    protected function entitiesFromCatalog(TiktokConnection $connection, string $advertiserId, string $level, Collection $ads): Collection
+    {
+        $items = TiktokCatalogItem::query()
+            ->where('tiktok_connection_id', $connection->id)
+            ->where('advertiser_id', $advertiserId)
+            ->get();
+
+        if ($items->isEmpty()) {
+            return collect();
+        }
+
+        $urlsBy = [
+            'campaign' => $ads->groupBy('campaign_id'),
+            'adgroup' => $ads->groupBy('adgroup_id'),
+            'ad' => $ads->groupBy('ad_id'),
+        ];
+
+        return $items->where('level', $level)->map(function (TiktokCatalogItem $item) use ($level, $urlsBy) {
+            $id = (string) $item->external_id;
+            $related = $urlsBy[$level]->get($id, collect());
+            $urls = $related->pluck('landing_page_url')->filter()->unique()->values()->all();
+
+            return [
+                'id' => $id,
+                'name' => (string) ($item->name ?: $id),
+                'level' => $level,
+                'campaign_id' => (string) ($item->campaign_id ?: ($level === 'campaign' ? $id : '')),
+                'adgroup_id' => $level === 'campaign' ? null : (string) ($level === 'adgroup' ? $id : ($item->parent_id ?: '')),
+                'ad_id' => $level === 'ad' ? $id : null,
+                'status' => $item->operation_status,
                 'landing_page_url' => $urls[0] ?? null,
                 'landing_page_urls' => $urls,
             ];
@@ -673,21 +727,60 @@ class TikTokCampaignReport
             return ['start' => null, 'end' => null, 'complete' => false];
         }
 
-        $start = $inScope->first()->occurred_at;
-        $next = $sessionTouches->first(function (ExternalTouch $touch) use ($start) {
-            return $touch->occurred_at && $start && $touch->occurred_at->gt($start);
-        });
+        $segments = [];
+        $currentStart = null;
+        foreach ($sessionTouches as $index => $touch) {
+            $inScopeTouch = $this->touchInScope($touch, $entity);
+            if ($inScopeTouch && $currentStart === null) {
+                $currentStart = $touch->occurred_at;
+            }
+            $next = $sessionTouches->get($index + 1);
+            $nextOut = $next && ! $this->touchInScope($next, $entity);
+            if ($currentStart && ($nextOut || ! $next)) {
+                $segments[] = [
+                    'start' => $currentStart,
+                    'end' => $nextOut ? $next->occurred_at : null,
+                ];
+                $currentStart = null;
+            }
+        }
 
+        $start = $inScope->first()->occurred_at;
         $laterOutOfScope = $sessionTouches->contains(function (ExternalTouch $touch) use ($entity, $start) {
             return $touch->occurred_at && $start && $touch->occurred_at->gte($start) && ! $this->touchInScope($touch, $entity);
         });
 
         return [
             'start' => $start,
-            'end' => $next?->occurred_at,
+            'end' => $segments[0]['end'] ?? null,
+            'segments' => $segments,
             'complete' => true,
             'mixed' => $laterOutOfScope || $sessionTouches->count() > $inScope->count(),
         ];
+    }
+
+    /**
+     * @param  array{start: ?Carbon, end: ?Carbon, segments?: list<array{start: ?Carbon, end: ?Carbon}>}  $scope
+     */
+    protected function inScopeTime($at, array $scope): bool
+    {
+        if (! $at) {
+            return false;
+        }
+
+        $segments = $scope['segments'] ?? [['start' => $scope['start'] ?? null, 'end' => $scope['end'] ?? null]];
+        foreach ($segments as $segment) {
+            if (! ($segment['start'] ?? null) || $at->lt($segment['start'])) {
+                continue;
+            }
+            if (($segment['end'] ?? null) && $at->gte($segment['end'])) {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
     }
 
     /**
@@ -701,19 +794,7 @@ class TikTokCampaignReport
         }
 
         $events = $context['eventsBySession']->get($session->id) ?? $session->eventLogs;
-        $inWindow = function ($at) use ($scope) {
-            if (! $at || ! $scope['start']) {
-                return false;
-            }
-            if ($at->lt($scope['start'])) {
-                return false;
-            }
-            if ($scope['end'] && $at->gte($scope['end'])) {
-                return false;
-            }
-
-            return true;
-        };
+        $inWindow = fn ($at) => $this->inScopeTime($at, $scope);
 
         if ($events->contains(fn ($event) => $event->type === 'whatsapp_click' && $inWindow($event->occurred_at))) {
             return true;
@@ -742,10 +823,7 @@ class TikTokCampaignReport
 
         $seconds = 0;
         foreach ($session->pageViews as $pageView) {
-            if (! $pageView->viewed_at || ! $scope['start'] || $pageView->viewed_at->lt($scope['start'])) {
-                continue;
-            }
-            if ($scope['end'] && $pageView->viewed_at->gte($scope['end'])) {
+            if (! $this->inScopeTime($pageView->viewed_at, $scope)) {
                 continue;
             }
             $seconds += (int) ($pageView->duration_seconds ?? 0);
@@ -766,17 +844,11 @@ class TikTokCampaignReport
         }
 
         return $events->contains(function ($event) use ($scope) {
-            if ($event->type !== 'scroll_50' || ! $event->occurred_at || ! $scope['start']) {
-                return false;
-            }
-            if ($event->occurred_at->lt($scope['start'])) {
-                return false;
-            }
-            if ($scope['end'] && $event->occurred_at->gte($scope['end'])) {
+            if ($event->type !== 'scroll_50' || ! $event->occurred_at) {
                 return false;
             }
 
-            return true;
+            return $this->inScopeTime($event->occurred_at, $scope);
         });
     }
 

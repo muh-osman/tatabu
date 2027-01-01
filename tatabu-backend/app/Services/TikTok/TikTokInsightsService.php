@@ -48,11 +48,17 @@ class TikTokInsightsService
         $advertiserId = $this->bindings->advertiserId($connection);
         $merged = collect();
         $incomplete = false;
+        $needsSync = false;
 
         foreach ($this->windows($from, $to) as [$windowFrom, $windowTo]) {
-            $window = $this->adsForWindow($connection, $advertiserId, $windowFrom, $windowTo, $forceRefresh);
+            $window = $this->adsForWindow($connection, $advertiserId, $windowFrom, $windowTo, $forceRefresh, false);
             $merged = $merged->concat($window['rows']);
             $incomplete = $incomplete || $window['incomplete'];
+            $needsSync = $needsSync || ($window['needs_sync'] ?? false);
+        }
+
+        if ($needsSync) {
+            $this->dispatchSync($connection, $advertiserId, $from, $to, $forceRefresh);
         }
 
         $connection->setAttribute('range_incomplete', $incomplete);
@@ -60,14 +66,20 @@ class TikTokInsightsService
         return $this->mergeAdRows($merged);
     }
 
-    public function syncNow(TiktokConnection $connection, string $advertiserId, string $from, string $to): void
+    public function syncNow(TiktokConnection $connection, string $advertiserId, string $from, string $to): bool
     {
-        $lock = Cache::lock($this->lockKey($connection, $advertiserId), 120);
+        $lock = Cache::lock($this->lockKey($connection, $advertiserId), 180);
         if (! $lock->get()) {
-            return;
+            if ($connection->sync_status !== 'running') {
+                $connection->update(['sync_status' => 'pending']);
+            }
+
+            return false;
         }
 
         try {
+            $this->rememberAttempt($connection, $advertiserId, $from, $to);
+            $connection->update(['sync_status' => 'running']);
             $this->refreshAdvertiserProfile($connection, $advertiserId);
             $catalog = $this->syncCatalog($connection, $advertiserId);
             foreach ($this->windows($from, $to) as [$windowFrom, $windowTo]) {
@@ -92,6 +104,8 @@ class TikTokInsightsService
                     ReprocessTikTokTouchesJob::dispatch((int) $storeId, true);
                 }
             }
+
+            return true;
         } finally {
             $lock->release();
         }
@@ -105,7 +119,8 @@ class TikTokInsightsService
         string $advertiserId,
         string $from,
         string $to,
-        bool $forceRefresh
+        bool $forceRefresh,
+        bool $dispatch = true
     ): array {
         [$from, $to] = $this->clampWindow($from, $to);
         $stored = $this->storedInsights($connection, $advertiserId, $from, $to);
@@ -115,15 +130,12 @@ class TikTokInsightsService
             return [
                 'rows' => $stored->map(fn (TiktokAdInsight $row) => $this->insightToArray($row)),
                 'incomplete' => $connection->report_sync_status === 'partial',
+                'needs_sync' => false,
             ];
         }
 
-        $syncing = in_array($connection->sync_status, ['pending', 'running'], true)
-            && $connection->updated_at
-            && $connection->updated_at->gt(now()->subMinutes(3));
-        if (! $syncing) {
-            $connection->update(['sync_status' => 'pending']);
-            SyncTikTokInsightsJob::dispatch($connection->id, $advertiserId, $from, $to);
+        if ($dispatch) {
+            $this->dispatchSync($connection, $advertiserId, $from, $to);
         }
         $bound = [
             'bound_advertiser_id' => $connection->getAttribute('bound_advertiser_id'),
@@ -143,7 +155,42 @@ class TikTokInsightsService
         return [
             'rows' => $stored->map(fn (TiktokAdInsight $row) => $this->insightToArray($row)),
             'incomplete' => $stored->isEmpty() || $connection->report_sync_status !== 'complete',
+            'needs_sync' => true,
         ];
+    }
+
+    protected function dispatchSync(TiktokConnection $connection, string $advertiserId, string $from, string $to, bool $force = false): void
+    {
+        $connection->refresh();
+        $syncing = in_array($connection->sync_status, ['pending', 'running'], true)
+            && $connection->updated_at
+            && $connection->updated_at->gt(now()->subMinutes(3));
+        if ($syncing) {
+            return;
+        }
+
+        $staleWait = in_array($connection->sync_status, ['pending', 'running'], true);
+        if (! $force && ! $staleWait && Cache::has($this->attemptKey($connection, $advertiserId, $from, $to))) {
+            return;
+        }
+
+        $connection->update(['sync_status' => 'pending']);
+        SyncTikTokInsightsJob::dispatch($connection->id, $advertiserId, $from, $to);
+    }
+
+    public function forgetAttempt(TiktokConnection $connection, string $advertiserId, string $from, string $to): void
+    {
+        Cache::forget($this->attemptKey($connection, $advertiserId, $from, $to));
+    }
+
+    protected function rememberAttempt(TiktokConnection $connection, string $advertiserId, string $from, string $to): void
+    {
+        Cache::put($this->attemptKey($connection, $advertiserId, $from, $to), true, now()->addMinutes(self::CACHE_MINUTES));
+    }
+
+    protected function attemptKey(TiktokConnection $connection, string $advertiserId, string $from, string $to): string
+    {
+        return 'tiktok-sync-attempt:'.$connection->id.':'.$advertiserId.':'.$from.':'.$to;
     }
 
     /**
@@ -184,12 +231,13 @@ class TikTokInsightsService
             $errors[] = $adgroups['error'] ?? 'تعذّر تحديث المجموعات الإعلانية.';
         }
 
-        if ($ads['ok'] && $ads['complete']) {
-            $this->upsertCatalogLevel($connection, $advertiserId, 'ad', $ads['items'], true);
+        if ($ads['ok']) {
+            $this->upsertCatalogLevel($connection, $advertiserId, 'ad', $ads['items'], (bool) $ads['complete']);
             if (($ads['creatives'] ?? []) !== []) {
-                $this->upsertCatalogLevel($connection, $advertiserId, 'creative', $ads['creatives'], true);
+                $this->upsertCatalogLevel($connection, $advertiserId, 'creative', $ads['creatives'], (bool) $ads['complete']);
             }
-        } else {
+        }
+        if (! $ads['ok'] || ! $ads['complete']) {
             $errors[] = $ads['error'] ?? 'تعذّر تحديث الإعلانات.';
         }
 
@@ -244,14 +292,34 @@ class TikTokInsightsService
                 continue;
             }
             $campaignId = (string) ($ad['campaign_id'] ?? '');
-            $stat = $report['rows'][$adId] ?? [];
+            $stat = $report['rows'][$adId]
+                ?? $report['rows'][(string) ($ad['ad_id_v2'] ?? '')]
+                ?? $report['rows'][(string) ($ad['creative_id'] ?? '')]
+                ?? [];
             $campaign = $campaigns->get($campaignId, []);
             $adgroup = $adgroups->get((string) ($ad['adgroup_id'] ?? $ad['parent_id'] ?? ''), []);
             $rows[] = $this->rowFrom($ad, $campaign, $adgroup, $stat);
         }
 
         foreach ($report['rows'] as $adId => $stat) {
-            if (collect($rows)->contains(fn (array $row) => $row['ad_id'] === (string) $adId)) {
+            $known = collect($rows)->contains(function (array $row) use ($adId, $ads) {
+                if ($row['ad_id'] === (string) $adId) {
+                    return true;
+                }
+                foreach ($ads as $ad) {
+                    $aliases = array_filter([
+                        (string) ($ad['ad_id'] ?? $ad['external_id'] ?? ''),
+                        (string) ($ad['ad_id_v2'] ?? ''),
+                        (string) ($ad['creative_id'] ?? ''),
+                    ]);
+                    if (in_array((string) $adId, $aliases, true) && in_array($row['ad_id'], $aliases, true)) {
+                        return true;
+                    }
+                }
+
+                return false;
+            });
+            if ($known) {
                 continue;
             }
             $campaignId = (string) ($stat['campaign_id'] ?? '');
@@ -346,9 +414,8 @@ class TikTokInsightsService
      */
     protected function fetchAds(TikTokClient $client, string $advertiserId): array
     {
-        $fields = ['ad_id', 'ad_name', 'campaign_id', 'adgroup_id', 'landing_page_url', 'operation_status', 'ad_id_v2', 'smart_plus_ad_id'];
-        $primary = $this->fetchLevel($client, 'ad/get/', $advertiserId, $fields);
-        $smart = $this->fetchLevel($client, 'smart_plus/ad/get/', $advertiserId, $fields);
+        $primary = $this->fetchLevel($client, 'ad/get/', $advertiserId, ['ad_id', 'ad_name', 'campaign_id', 'adgroup_id', 'landing_page_url', 'operation_status', 'smart_plus_ad_id']);
+        $smart = $this->fetchLevel($client, 'smart_plus/ad/get/', $advertiserId, ['smart_plus_ad_id', 'ad_name', 'campaign_id', 'adgroup_id', 'landing_page_url_list', 'operation_status']);
 
         if (! $primary['ok'] && ! $smart['ok']) {
             return [
@@ -374,7 +441,7 @@ class TikTokInsightsService
                 'ad_name' => (string) ($item['ad_name'] ?? ''),
                 'campaign_id' => (string) ($item['campaign_id'] ?? ''),
                 'adgroup_id' => (string) ($item['adgroup_id'] ?? ''),
-                'landing_page_url' => (string) ($item['landing_page_url'] ?? ''),
+                'landing_page_url' => $this->landingPageUrl($item),
                 'operation_status' => $item['operation_status'] ?? null,
             ];
         }
@@ -392,14 +459,14 @@ class TikTokInsightsService
             }
         }
 
-        $complete = ($primary['ok'] ? $primary['complete'] : true) && ($smart['ok'] ? $smart['complete'] : true);
+        $complete = $primary['ok'] && $primary['complete'] && $smart['ok'] && $smart['complete'];
 
         return [
-            'ok' => true,
-            'complete' => $complete && ($primary['ok'] || $smart['ok']),
+            'ok' => $primary['ok'] || $smart['ok'],
+            'complete' => $complete,
             'items' => array_values($merged),
             'creatives' => $creatives,
-            'error' => $complete ? null : 'لم تكتمل صفحات الإعلانات.',
+            'error' => $complete ? null : ($smart['error'] ?? $primary['error'] ?? 'لم تكتمل صفحات الإعلانات.'),
         ];
     }
 
@@ -417,7 +484,12 @@ class TikTokInsightsService
 
         DB::transaction(function () use ($connection, $advertiserId, $level, $items, $pruneMissing, &$seen) {
             foreach ($items as $item) {
-                $externalId = (string) ($item['external_id'] ?? $item['campaign_id'] ?? $item['adgroup_id'] ?? $item['ad_id'] ?? '');
+                $externalId = (string) match ($level) {
+                    'campaign' => $item['campaign_id'] ?? $item['external_id'] ?? '',
+                    'adgroup' => $item['adgroup_id'] ?? $item['external_id'] ?? '',
+                    'ad' => $item['ad_id'] ?? $item['external_id'] ?? '',
+                    default => $item['external_id'] ?? $item['ad_id'] ?? '',
+                };
                 if ($externalId === '') {
                     continue;
                 }
@@ -817,6 +889,28 @@ class TikTokInsightsService
         }
 
         return (int) $stat[$key];
+    }
+
+    /**
+     * @param  array<string, mixed>  $item
+     */
+    protected function landingPageUrl(array $item): string
+    {
+        if (filled($item['landing_page_url'] ?? null)) {
+            return (string) $item['landing_page_url'];
+        }
+
+        $list = $item['landing_page_url_list'] ?? null;
+        if (! is_array($list) || $list === []) {
+            return '';
+        }
+
+        $first = $list[0];
+        if (is_string($first)) {
+            return $first;
+        }
+
+        return is_array($first) ? (string) ($first['landing_page_url'] ?? '') : '';
     }
 
     protected function lockKey(TiktokConnection $connection, string $advertiserId): string

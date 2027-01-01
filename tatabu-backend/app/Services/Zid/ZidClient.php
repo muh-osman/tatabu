@@ -28,7 +28,10 @@ class ZidClient
     {
         $request = $this->forStore($store);
 
-        if (str_starts_with(ltrim($path, '/'), 'products')) {
+        $normalized = ltrim($path, '/');
+        if (str_starts_with($normalized, 'products')
+            || str_starts_with($normalized, 'managers/store')
+            || str_starts_with($normalized, 'categories')) {
             $request = $request->withHeaders([
                 'Store-Id' => $this->numericStoreId($store),
             ]);

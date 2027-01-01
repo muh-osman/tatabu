@@ -194,6 +194,264 @@ class ProductPerformanceFixesTest extends TestCase
         $this->assertContains('up', $response->json('data.0.matches'));
     }
 
+    public function test_zid_missing_product_list_is_not_treated_as_empty_success(): void
+    {
+        $store = Store::factory()->zid()->create([
+            'access_token' => 'token',
+            'authorization_token' => 'auth',
+            'zid_store_id' => 10,
+            'catalog_synced_at' => now()->subDay(),
+            'catalog_sync_status' => 'complete',
+        ]);
+        Product::query()->create([
+            'store_id' => $store->id,
+            'external_product_id' => 'keep-1',
+            'name' => 'قديم',
+            'status' => 'published',
+            'inventory_quantity' => 4,
+        ]);
+
+        Http::fake([
+            'https://api.zid.sa/v1/managers/account/profile' => Http::response([
+                'user' => ['store' => ['id' => 10]],
+            ]),
+            'https://api.zid.sa/v1/products*' => Http::response(['status' => 'ok'], 200),
+        ]);
+
+        app(ZidCatalogSync::class)->sync($store->fresh());
+        $this->assertNotSame('complete', $store->fresh()->catalog_sync_status);
+        $this->assertSame(1, Product::query()->where('external_product_id', 'keep-1')->count());
+        $this->assertSame(4, Product::query()->where('external_product_id', 'keep-1')->value('inventory_quantity'));
+    }
+
+    public function test_zid_product_categories_stay_ready_when_category_list_is_denied(): void
+    {
+        [$store, $user] = $this->actingStore([
+            'access_token' => 'token',
+            'authorization_token' => 'auth',
+            'zid_store_id' => 10,
+            'catalog_synced_at' => null,
+            'catalog_sync_status' => null,
+            'orders_sync_status' => 'complete',
+            'orders_coverage_from' => now()->subDays(90),
+            'orders_coverage_to' => now(),
+        ]);
+
+        Http::fake([
+            'https://api.zid.sa/v1/managers/account/profile' => Http::response([
+                'user' => ['store' => ['id' => 10]],
+            ]),
+            'https://api.zid.sa/v1/products*' => Http::response([
+                'results' => [[
+                    'id' => 'live-1',
+                    'name' => ['ar' => 'ظاهر'],
+                    'is_published' => true,
+                    'is_infinite' => true,
+                    'quantity' => null,
+                    'price' => 100,
+                    'sale_price' => 80,
+                    'categories' => [['id' => 7, 'name' => ['ar' => 'ألعاب']]],
+                ], [
+                    'id' => 'hid-1',
+                    'name' => ['ar' => 'مخفي'],
+                    'is_published' => false,
+                    'quantity' => 0,
+                    'price' => 50,
+                    'sale_price' => 40,
+                    'categories' => [['id' => 7, 'name' => ['ar' => 'ألعاب']]],
+                ]],
+                'next' => null,
+            ]),
+            'https://api.zid.sa/v1/managers/store/categories*' => Http::response(['message' => 'ليس لديك صلاحية'], 403),
+            'https://api.zid.sa/v1/categories*' => Http::response(['message' => 'missing'], 404),
+        ]);
+
+        app(ZidCatalogSync::class)->sync($store->fresh());
+        $store->refresh();
+        $this->assertSame('partial', $store->catalog_sync_status);
+        $this->assertNotNull($store->catalog_synced_at);
+        $this->assertSame(1, StoreCategory::query()->where('store_id', $store->id)->count());
+        $this->assertNull(Product::query()->where('external_product_id', 'live-1')->value('inventory_quantity'));
+        $this->assertTrue((bool) Product::query()->where('external_product_id', 'live-1')->value('inventory_infinite'));
+        $this->assertEquals(80, Product::query()->where('external_product_id', 'live-1')->value('price'));
+
+        Sanctum::actingAs($user);
+        $response = $this->getJson('/api/products', ['X-Store-Id' => $store->id])->assertOk();
+        $response->assertJsonPath('card_availability.count.ready', true);
+        $response->assertJsonPath('card_availability.categories.ready', true);
+        $response->assertJsonPath('card_availability.hidden.ready', true);
+        $this->assertSame(1, collect($response->json('data'))->where('published', true)->count());
+        $this->assertSame(1, count($response->json('categories')));
+    }
+
+    public function test_hidden_zid_product_is_excluded_from_active_count(): void
+    {
+        [$store, $user] = $this->actingStore();
+        $mapper = app(ZidProductMapper::class);
+        $mapper->upsert($store, ['id' => 'live', 'name' => 'ظاهر', 'is_published' => true, 'quantity' => 3, 'price' => 10]);
+        $mapper->upsert($store, ['id' => 'hid', 'name' => 'مخفي', 'is_published' => 0, 'quantity' => 3, 'price' => 10]);
+        $mapper->upsert($store, ['id' => 'drafty', 'name' => 'مسودة', 'is_draft' => false, 'quantity' => 3, 'price' => 10]);
+
+        $this->assertSame('unpublished', Product::query()->where('external_product_id', 'hid')->value('status'));
+        $this->assertSame('unknown', Product::query()->where('external_product_id', 'drafty')->value('status'));
+
+        Sanctum::actingAs($user);
+        $response = $this->getJson('/api/products', ['X-Store-Id' => $store->id])->assertOk();
+        $published = collect($response->json('data'))->where('published', true)->count();
+        $this->assertSame(1, $published);
+        $this->assertSame('unpublished', collect($response->json('data'))->firstWhere('external_product_id', 'hid')['status']);
+    }
+
+    public function test_sale_price_is_kept_until_discount_end_is_confirmed(): void
+    {
+        $store = Store::factory()->zid()->create();
+        $mapper = app(ZidProductMapper::class);
+        $mapper->upsert($store, ['id' => 'sale-2', 'name' => 'منتج', 'price' => 1200, 'sale_price' => 990, 'is_published' => true]);
+        $this->assertEquals(990, Product::query()->where('external_product_id', 'sale-2')->value('price'));
+
+        $mapper->upsert($store, ['id' => 'sale-2', 'price' => 1200]);
+        $this->assertEquals(990, Product::query()->where('external_product_id', 'sale-2')->value('price'));
+
+        $mapper->upsert($store, ['id' => 'sale-2', 'price' => 1200, 'sale_price' => 0]);
+        $this->assertEquals(1200, Product::query()->where('external_product_id', 'sale-2')->value('price'));
+    }
+
+    public function test_published_zero_stock_enters_empty_card_without_orders(): void
+    {
+        [$store, $user] = $this->actingStore([
+            'orders_sync_status' => 'failed',
+            'orders_coverage_from' => null,
+            'orders_coverage_to' => null,
+        ]);
+        Product::query()->create([
+            'store_id' => $store->id,
+            'external_product_id' => 'oos',
+            'name' => 'نافد',
+            'price' => 20,
+            'status' => 'published',
+            'inventory_quantity' => 0,
+        ]);
+
+        Sanctum::actingAs($user);
+        $response = $this->getJson('/api/products', ['X-Store-Id' => $store->id])->assertOk();
+        $response->assertJsonPath('card_availability.empty.ready', true);
+        $this->assertContains('empty', $response->json('data.0.matches'));
+        $response->assertJsonPath('card_availability.out.ready', false);
+    }
+
+    public function test_order_coverage_uses_riyadh_day_bounds(): void
+    {
+        $store = Store::factory()->zid()->create([
+            'orders_sync_status' => 'complete',
+            'orders_coverage_from' => \Carbon\Carbon::parse('2026-11-01 21:00:00', 'UTC'),
+            'orders_coverage_to' => \Carbon\Carbon::parse('2027-01-01 20:59:59', 'UTC'),
+        ]);
+        $coverage = app(\App\Services\Zid\ProductDataCoverage::class);
+        [$from, $to] = $coverage->completedWindow(30, 30);
+        $this->assertTrue($coverage->ordersCover($store, $from, $to));
+
+        $store->forceFill(['orders_coverage_from' => \Carbon\Carbon::parse('2026-11-02 00:00:00', 'UTC')])->save();
+        $this->assertFalse($coverage->ordersCover($store->fresh(), $from, $to));
+    }
+
+    public function test_catalog_not_ready_without_confirmed_sync(): void
+    {
+        [$store, $user] = $this->actingStore([
+            'catalog_synced_at' => null,
+            'catalog_sync_status' => 'failed',
+        ]);
+        $this->product($store, 'leftover');
+
+        Sanctum::actingAs($user);
+        $response = $this->getJson('/api/products', ['X-Store-Id' => $store->id])->assertOk();
+        $response->assertJsonPath('card_availability.count.ready', false);
+        $response->assertJsonPath('card_availability.categories.ready', false);
+        $response->assertJsonPath('card_availability.count.reason', 'catalog_failed');
+    }
+
+    public function test_engagement_formula_cases_stay_on_sessions(): void
+    {
+        [$store, $user] = $this->actingStore();
+        $product = Product::query()->create([
+            'store_id' => $store->id,
+            'external_product_id' => 'eng',
+            'name' => 'تفاعل',
+            'price' => 10,
+            'status' => 'published',
+            'inventory_quantity' => 2,
+            'url' => 'https://demo.zid.store/products/eng',
+        ]);
+
+        $cases = [
+            ['seconds' => 15, 'scroll' => true, 'cart' => false, 'engaged' => true],
+            ['seconds' => 120, 'scroll' => false, 'cart' => false, 'engaged' => false],
+            ['seconds' => 8, 'scroll' => true, 'cart' => false, 'engaged' => false],
+            ['seconds' => 5, 'scroll' => false, 'cart' => true, 'engaged' => true],
+        ];
+        foreach ($cases as $index => $case) {
+            $visitor = Visitor::factory()->create(['store_id' => $store->id]);
+            $session = $this->visit($store, $visitor, now()->subHours($index + 1), 'https://demo.zid.store/products/eng');
+            $this->event($session, 'product_view', ['product_id' => 'eng']);
+            $session->pageViews()->create([
+                'url' => 'https://demo.zid.store/products/eng',
+                'viewed_at' => $session->started_at,
+                'duration_seconds' => $case['seconds'],
+            ]);
+            if ($case['scroll']) {
+                $this->event($session, 'scroll_50', ['url' => 'https://demo.zid.store/products/eng']);
+            }
+            if ($case['cart']) {
+                $this->event($session, 'add_to_cart', ['product_id' => 'eng']);
+            }
+        }
+
+        Sanctum::actingAs($user);
+        $row = $this->getJson('/api/products/'.$product->id, ['X-Store-Id' => $store->id])->assertOk()->json('data.product');
+        $this->assertSame(4, $row['visits']);
+        $this->assertEquals(50, $row['engaged_rate']);
+        $this->assertEquals(50, $row['bounce_rate']);
+    }
+
+    public function test_chart_uses_view_day_not_session_start_and_riyadh_midnight(): void
+    {
+        [$store, $user] = $this->actingStore();
+        $product = Product::query()->create([
+            'store_id' => $store->id,
+            'external_product_id' => 'chart-1',
+            'name' => 'رسم',
+            'price' => 10,
+            'status' => 'published',
+            'inventory_quantity' => 2,
+            'url' => 'https://demo.zid.store/products/chart-1',
+        ]);
+        $visitor = Visitor::factory()->create(['store_id' => $store->id]);
+        $session = $this->visit($store, $visitor, \Carbon\Carbon::parse('2026-12-29 20:55:00', 'UTC'), 'https://demo.zid.store/products/chart-1');
+        EventLog::query()->create([
+            'tracking_session_id' => $session->id,
+            'type' => 'product_view',
+            'meta' => ['product_id' => 'chart-1'],
+            'occurred_at' => '2026-12-29 21:05:00',
+        ]);
+        $session->pageViews()->create([
+            'url' => 'https://demo.zid.store/products/chart-1',
+            'viewed_at' => '2026-12-29 21:05:00',
+            'duration_seconds' => 12,
+        ]);
+        EventLog::query()->create([
+            'tracking_session_id' => $session->id,
+            'type' => 'add_to_cart',
+            'meta' => ['product_id' => 'chart-1'],
+            'occurred_at' => '2026-12-29 21:10:00',
+        ]);
+
+        Sanctum::actingAs($user);
+        $chart = collect($this->getJson('/api/products/'.$product->id, ['X-Store-Id' => $store->id])->assertOk()->json('data.chart'))->keyBy('date');
+        $this->assertSame(0, $chart['2026-12-29']['unique_visitors'] ?? 0);
+        $this->assertSame(1, $chart['2026-12-30']['unique_visitors'] ?? 0);
+        $this->assertSame(1, $chart['2026-12-30']['add_to_cart'] ?? 0);
+        $this->assertSame(0, $chart['2026-12-29']['add_to_cart'] ?? 0);
+    }
+
     public function test_incomplete_orders_keep_sales_cards_unready(): void
     {
         [$store, $user] = $this->actingStore([
@@ -206,7 +464,7 @@ class ProductPerformanceFixesTest extends TestCase
         Sanctum::actingAs($user);
         $response = $this->getJson('/api/products', ['X-Store-Id' => $store->id])->assertOk();
         $response->assertJsonPath('card_availability.up.ready', false);
-        $response->assertJsonPath('card_availability.up.reason', 'orders_pending');
+        $response->assertJsonPath('card_availability.up.reason', 'orders_failed');
         $response->assertJsonPath('card_availability.down.ready', false);
     }
 

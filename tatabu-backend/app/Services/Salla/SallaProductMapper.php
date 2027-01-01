@@ -49,7 +49,7 @@ class SallaProductMapper
                     unset($attributes[$key]);
                 }
             }
-            if (! $this->hasPrice($payload)) {
+            if (! $this->shouldUpdatePrice($payload, $existing)) {
                 unset($attributes['price']);
             }
             if (! $this->hasConfirmedInventory($payload)) {
@@ -126,7 +126,7 @@ class SallaProductMapper
             'price' => $this->money($item['unit_price'] ?? 0),
             'image_url' => isset($item['image_url']) ? (string) $item['image_url'] : null,
             'url' => isset($item['url']) ? (string) $item['url'] : null,
-            'status' => 'published',
+            'status' => 'unknown',
         ]);
     }
 
@@ -154,7 +154,7 @@ class SallaProductMapper
      */
     protected function inventory(array $payload): array
     {
-        if (($payload['unlimited_quantity'] ?? false) === true) {
+        if ($this->flag($payload['unlimited_quantity'] ?? null) === true) {
             return ['quantity' => null, 'infinite' => true];
         }
 
@@ -170,7 +170,7 @@ class SallaProductMapper
      */
     protected function hasConfirmedInventory(array $payload): bool
     {
-        if (($payload['unlimited_quantity'] ?? false) === true) {
+        if ($this->flag($payload['unlimited_quantity'] ?? null) === true) {
             return true;
         }
 
@@ -197,11 +197,67 @@ class SallaProductMapper
         }
 
         $sale = $this->money($payload['sale_price'] ?? null);
-        if ($sale > 0) {
+        if ($sale > 0 && $this->saleIsActive($payload)) {
             return $sale;
         }
 
         return $this->money($payload['price'] ?? $payload['regular_price'] ?? 0);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function shouldUpdatePrice(array $payload, Product $existing): bool
+    {
+        if (array_key_exists('sale_price', $payload)) {
+            return $this->hasPrice($payload);
+        }
+
+        if (! $this->hasRegularPrice($payload)) {
+            return false;
+        }
+
+        if ($existing->price === null) {
+            return true;
+        }
+
+        $regular = $this->money($payload['price'] ?? $payload['regular_price'] ?? 0);
+
+        return abs((float) $existing->price - $regular) < 0.001 || (float) $existing->price >= $regular;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function hasRegularPrice(array $payload): bool
+    {
+        foreach (['price', 'regular_price'] as $key) {
+            if (! array_key_exists($key, $payload) || $payload[$key] === null || $payload[$key] === '') {
+                continue;
+            }
+            if (is_numeric($payload[$key]) || (is_array($payload[$key]) && is_numeric($payload[$key]['amount'] ?? $payload[$key]['value'] ?? null))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function saleIsActive(array $payload): bool
+    {
+        $end = $payload['sale_end'] ?? $payload['discount_ends_at'] ?? null;
+        if (! is_string($end) || trim($end) === '') {
+            return true;
+        }
+
+        try {
+            return \Carbon\Carbon::parse($end)->endOfDay()->gte(now());
+        } catch (\Throwable) {
+            return true;
+        }
     }
 
     /**
@@ -213,7 +269,7 @@ class SallaProductMapper
             if (! array_key_exists($key, $payload) || $payload[$key] === null || $payload[$key] === '') {
                 continue;
             }
-            if (is_numeric($payload[$key]) || (is_array($payload[$key]) && is_numeric($payload[$key]['amount'] ?? null))) {
+            if (is_numeric($payload[$key]) || (is_array($payload[$key]) && is_numeric($payload[$key]['amount'] ?? $payload[$key]['value'] ?? null))) {
                 return true;
             }
         }
@@ -345,7 +401,7 @@ class SallaProductMapper
     protected function money(mixed $value): float
     {
         if (is_array($value)) {
-            return $this->money($value['amount'] ?? 0);
+            return $this->money($value['amount'] ?? $value['value'] ?? 0);
         }
 
         if (is_int($value) || is_float($value) || (is_string($value) && is_numeric($value))) {
@@ -353,5 +409,18 @@ class SallaProductMapper
         }
 
         return 0.0;
+    }
+
+    protected function flag(mixed $value): ?bool
+    {
+        if ($value === true || $value === 1 || $value === '1' || $value === 'true') {
+            return true;
+        }
+
+        if ($value === false || $value === 0 || $value === '0' || $value === 'false') {
+            return false;
+        }
+
+        return null;
     }
 }

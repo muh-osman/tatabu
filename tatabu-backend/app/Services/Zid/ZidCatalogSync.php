@@ -34,17 +34,24 @@ class ZidCatalogSync
         $page = 1;
         $saved = 0;
         $productsComplete = false;
+        $pageSize = 50;
 
         do {
             $body = $this->client->get($store, 'products/', [
                 'page' => $page,
-                'page_size' => 50,
+                'page_size' => $pageSize,
                 'extended' => 'true',
                 'ordering' => 'created_at',
             ]);
 
-            $results = $body['results'] ?? [];
-            if (! is_array($results) || $results === []) {
+            if (! array_key_exists('results', $body) || ! is_array($body['results'])) {
+                $this->markIncomplete($store, $saved > 0 ? 'partial' : 'failed', 'catalog response missing products');
+
+                return $saved;
+            }
+
+            $results = $body['results'];
+            if ($results === []) {
                 $productsComplete = true;
                 break;
             }
@@ -59,8 +66,7 @@ class ZidCatalogSync
                 }
             }
 
-            $next = $body['next'] ?? null;
-            if (! $next) {
+            if ($this->pageComplete($body, $page, count($results), $pageSize)) {
                 $productsComplete = true;
                 break;
             }
@@ -75,7 +81,11 @@ class ZidCatalogSync
 
         $categoryResult = $this->syncCategories($store);
         if (! $categoryResult['complete']) {
-            $this->markIncomplete($store, 'partial', $categoryResult['error'] ?? 'categories incomplete');
+            $store->forceFill([
+                'catalog_sync_status' => 'partial',
+                'catalog_sync_error' => mb_substr($categoryResult['error'] ?? 'categories incomplete', 0, 500),
+                'catalog_synced_at' => now(),
+            ])->save();
 
             return $saved;
         }
@@ -116,18 +126,18 @@ class ZidCatalogSync
         $page = 1;
         $ids = [];
         $sawRows = false;
+        $pageSize = 50;
 
         do {
             $body = $this->client->get($store, $path, [
                 'page' => $page,
-                'page_size' => 50,
+                'page_size' => $pageSize,
             ]);
-            $rows = $body['results'] ?? $body['categories'] ?? $body['data'] ?? [];
-            if (! is_array($rows) || $rows === []) {
-                if ($page === 1) {
-                    return ['complete' => true, 'ids' => [], 'error' => null];
-                }
-
+            $rows = $this->categoryRows($body);
+            if ($rows === null) {
+                throw new ZidApiException('استجابة التصنيفات بلا قائمة.');
+            }
+            if ($rows === []) {
                 return ['complete' => true, 'ids' => $ids, 'error' => null];
             }
 
@@ -139,15 +149,50 @@ class ZidCatalogSync
                 }
             }
 
-            $next = $body['next'] ?? null;
-            $lastPage = (int) ($body['pagination']['last_page'] ?? $body['last_page'] ?? 0);
-            if (! $next && ($lastPage === 0 || $page >= $lastPage)) {
+            if ($this->pageComplete($body, $page, count($rows), $pageSize)) {
                 return ['complete' => true, 'ids' => $ids, 'error' => null];
             }
             $page++;
         } while ($page <= 100);
 
         return ['complete' => false, 'ids' => $ids, 'error' => $sawRows ? 'categories page cap' : 'categories incomplete'];
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     * @return list<mixed>|null
+     */
+    private function categoryRows(array $body): ?array
+    {
+        foreach (['results', 'categories', 'data'] as $key) {
+            if (array_key_exists($key, $body) && is_array($body[$key])) {
+                return array_values($body[$key]);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     */
+    private function pageComplete(array $body, int $page, int $rowCount, int $pageSize): bool
+    {
+        $next = $body['next'] ?? null;
+        if (is_string($next) && $next !== '') {
+            return false;
+        }
+
+        $lastPage = (int) ($body['pagination']['last_page'] ?? $body['last_page'] ?? $body['pagination']['totalPages'] ?? $body['pagination']['total_pages'] ?? 0);
+        if ($lastPage > 0) {
+            return $page >= $lastPage;
+        }
+
+        if (array_key_exists('next', $body) && ($next === null || $next === false || $next === '')) {
+            return true;
+        }
+
+        return $rowCount < $pageSize;
     }
 
     public function syncQuietly(Store $store): void

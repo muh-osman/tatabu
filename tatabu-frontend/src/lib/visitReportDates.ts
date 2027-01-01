@@ -21,11 +21,11 @@ export function addCalendarDays(ymd: string, days: number): string {
   return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10)
 }
 
-function startOfMonth(ymd: string): string {
+export function startOfMonth(ymd: string): string {
   return `${ymd.slice(0, 8)}01`
 }
 
-function endOfMonth(ymd: string): string {
+export function endOfMonth(ymd: string): string {
   const [year, month] = ymd.split('-').map(Number)
   const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate()
   return `${ymd.slice(0, 8)}${String(lastDay).padStart(2, '0')}`

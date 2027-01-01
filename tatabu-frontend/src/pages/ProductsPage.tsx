@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
-import { endOfMonth, format, startOfMonth, subDays, subMonths } from 'date-fns'
 import { CalendarDays, Search, Settings2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { CategoryTable } from '@/components/products/CategoryTable'
@@ -24,8 +23,7 @@ import {
   type SortKey,
 } from '@/lib/productInsights'
 import { usePublicLang } from '@/lib/publicLang'
-
-const ALL_TIME_FROM = '2000-01-01'
+import { addCalendarDays, ALL_TIME_FROM, analyticsToday, endOfMonth, startOfMonth } from '@/lib/visitReportDates'
 
 function matchesPlatform(store: Store, zidPath: boolean) {
   return zidPath ? store.platform === 'zid' : store.platform !== 'zid'
@@ -36,8 +34,8 @@ export function ProductsPage() {
   const copy = getProductsCopy(lang)
   const common = getCommonCopy(lang)
   const [preset, setPreset] = useState('30')
-  const [from, setFrom] = useState(format(subDays(new Date(), 29), 'yyyy-MM-dd'))
-  const [to, setTo] = useState(format(new Date(), 'yyyy-MM-dd'))
+  const [from, setFrom] = useState(addCalendarDays(analyticsToday(), -29))
+  const [to, setTo] = useState(analyticsToday())
   const [soldDays, setSoldDays] = useState(30)
   const [search, setSearch] = useState('')
   const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null)
@@ -48,7 +46,7 @@ export function ProductsPage() {
   const [sortKey, setSortKey] = useState<SortKey>('last_view_at')
   const [direction, setDirection] = useState(-1)
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(5)
+  const [pageSize, setPageSize] = useState(10)
   const [helpCard, setHelpCard] = useState<string | null>(null)
   const [columns, setColumns] = useState<string[]>(DEFAULT_COLUMNS)
   const [showColumnPicker, setShowColumnPicker] = useState(false)
@@ -296,7 +294,7 @@ export function ProductsPage() {
                   soldDays={soldDays}
                   copy={copy}
                   lang={lang}
-                  onSort={(key) => { setDirection((current) => sortKey === key ? current * -1 : -1); setSortKey(key) }}
+                  onSort={(key) => { setDirection((current) => sortKey === key ? current * -1 : -1); setSortKey(key); setPage(1) }}
                   onPage={setPage}
                   onPageSize={(size) => { setPageSize(size); setPage(1) }}
                   onSoldDays={setSoldDays}
@@ -335,21 +333,20 @@ function writeColumns(storeId: number | undefined, columns: string[]) {
 }
 
 function getRange(preset: string, from: string, to: string) {
-  const now = new Date()
+  const today = analyticsToday()
   if (preset === 'today') {
-    const day = format(now, 'yyyy-MM-dd')
-    return { from: day, to: day }
+    return { from: today, to: today }
   }
   if (preset === 'yesterday') {
-    const day = format(subDays(now, 1), 'yyyy-MM-dd')
+    const day = addCalendarDays(today, -1)
     return { from: day, to: day }
   }
-  if (preset === 'month') return { from: format(startOfMonth(now), 'yyyy-MM-dd'), to: format(now, 'yyyy-MM-dd') }
+  if (preset === 'month') return { from: startOfMonth(today), to: today }
   if (preset === 'lastmonth') {
-    const last = subMonths(now, 1)
-    return { from: format(startOfMonth(last), 'yyyy-MM-dd'), to: format(endOfMonth(last), 'yyyy-MM-dd') }
+    const last = addCalendarDays(startOfMonth(today), -1)
+    return { from: startOfMonth(last), to: endOfMonth(last) }
   }
-  if (preset === 'all') return { from: ALL_TIME_FROM, to: format(now, 'yyyy-MM-dd') }
+  if (preset === 'all') return { from: ALL_TIME_FROM, to: today }
   if (preset === 'custom') return { from, to }
-  return { from: format(subDays(new Date(), 29), 'yyyy-MM-dd'), to: format(now, 'yyyy-MM-dd') }
+  return { from: addCalendarDays(today, -29), to: today }
 }

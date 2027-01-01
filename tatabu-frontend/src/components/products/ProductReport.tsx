@@ -37,9 +37,25 @@ export function ProductReport({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white px-4 py-3">
-        <h2 className="text-base font-semibold">{product.name || copy.unnamedProduct}</h2>
+        <div>
+          <h2 className="text-base font-semibold">{product.name || copy.unnamedProduct}</h2>
+          {product.price != null ? (
+            <p className="mt-1 text-sm text-[var(--color-muted-foreground)]">{formatProductPrice(product.price, product.currency)}</p>
+          ) : null}
+        </div>
         <Button variant="outline" size="sm" onClick={onBack}>{copy.backToProducts}</Button>
       </div>
+
+      {sharedCards(product.matches, copy).length > 0 ? (
+        <section className="rounded-2xl border bg-white p-4">
+          <h3 className="text-sm font-semibold">{copy.sharedCardsTitle}</h3>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {sharedCards(product.matches, copy).map((label) => (
+              <span key={label} className="rounded-full bg-[var(--color-muted)] px-3 py-1 text-xs font-medium">{label}</span>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <section className="rounded-2xl border bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -195,25 +211,33 @@ function Chart({ points, metric, empty }: { points: ProductChartPoint[]; metric:
   const active = values.some((value) => value > 0)
   if (!active) return <p className="mt-6 text-sm text-[var(--color-muted-foreground)]">{empty}</p>
   const max = Math.max(...values, 1)
-  const shown = points.filter((_, index) => points.length <= 14 || index % Math.ceil(points.length / 12) === 0 || index === points.length - 1)
+  const labelEvery = points.length > 31 ? 7 : points.length > 14 ? 2 : 1
 
   return (
     <div className="mt-4 flex h-52 items-end gap-1 overflow-x-auto">
-      {shown.map((point) => {
-        const value = Number(point[metric] ?? 0)
-        const height = Math.max(8, Math.round((value / max) * 140))
+      {points.map((point, index) => {
+        const raw = point[metric]
+        const missing = raw == null
+        const value = missing ? 0 : Number(raw)
+        const height = missing ? 8 : Math.max(8, Math.round((value / max) * 140))
         return (
           <div key={point.date} className="flex min-w-10 flex-1 flex-col items-center gap-1">
-            <span className="text-[11px] font-semibold tabular-nums">{formatNumber(value)}</span>
+            <span className="text-[11px] font-semibold tabular-nums">{missing ? '—' : formatNumber(value)}</span>
             <div className="flex h-36 w-full items-end justify-center">
               <div className="w-6 rounded-t-md bg-[var(--color-primary)]" style={{ height }} />
             </div>
-            <span className="text-[10px] text-[var(--color-muted-foreground)]">{point.date.slice(5)}</span>
+            <span className="text-[10px] text-[var(--color-muted-foreground)]">{index % labelEvery === 0 || index === points.length - 1 ? point.date.slice(5) : ''}</span>
           </div>
         )
       })}
     </div>
   )
+}
+
+function sharedCards(matches: string[] | undefined, copy: ProductsCopy) {
+  return (matches ?? [])
+    .filter((key) => key !== 'categories' && key in copy.cards)
+    .map((key) => copy.cards[key as keyof typeof copy.cards].label)
 }
 
 function RateCard({

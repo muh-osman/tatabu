@@ -62,8 +62,15 @@ class SallaCatalogSync
                 return $saved;
             }
 
-            $rows = $response->json('data');
-            if (! is_array($rows) || $rows === []) {
+            $payload = $response->json();
+            if (! is_array($payload) || ! array_key_exists('data', $payload) || ! is_array($payload['data'])) {
+                $this->markIncomplete($store, $saved > 0 ? 'partial' : 'failed', 'catalog response missing products');
+
+                return $saved;
+            }
+
+            $rows = $payload['data'];
+            if ($rows === []) {
                 $productsComplete = true;
                 break;
             }
@@ -74,8 +81,7 @@ class SallaCatalogSync
                 }
             }
 
-            $totalPages = (int) ($response->json('pagination.totalPages') ?? $response->json('pagination.total_pages') ?? 1);
-            if ($page >= $totalPages) {
+            if ($this->pageComplete($payload, $page, count($rows), 60)) {
                 $productsComplete = true;
                 break;
             }
@@ -130,8 +136,13 @@ class SallaCatalogSync
                 return ['complete' => false, 'ids' => $ids, 'error' => 'categories HTTP '.$response->status()];
             }
 
-            $rows = $response->json('data');
-            if (! is_array($rows) || $rows === []) {
+            $payload = $response->json();
+            if (! is_array($payload) || ! array_key_exists('data', $payload) || ! is_array($payload['data'])) {
+                return ['complete' => false, 'ids' => $ids, 'error' => 'categories response missing list'];
+            }
+
+            $rows = $payload['data'];
+            if ($rows === []) {
                 return ['complete' => true, 'ids' => $ids, 'error' => null];
             }
 
@@ -142,8 +153,7 @@ class SallaCatalogSync
                 }
             }
 
-            $totalPages = (int) ($response->json('pagination.totalPages') ?? $response->json('pagination.total_pages') ?? 1);
-            if ($page >= $totalPages) {
+            if ($this->pageComplete($payload, $page, count($rows), 60)) {
                 return ['complete' => true, 'ids' => $ids, 'error' => null];
             }
             $page++;
@@ -171,5 +181,24 @@ class SallaCatalogSync
             'catalog_sync_status' => $status,
             'catalog_sync_error' => mb_substr($error, 0, 500),
         ])->save();
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function pageComplete(array $payload, int $page, int $rowCount, int $pageSize): bool
+    {
+        $pagination = is_array($payload['pagination'] ?? null) ? $payload['pagination'] : [];
+        $totalPages = (int) ($pagination['totalPages'] ?? $pagination['total_pages'] ?? 0);
+        if ($totalPages > 0) {
+            return $page >= $totalPages;
+        }
+
+        $next = $pagination['next'] ?? $payload['next'] ?? null;
+        if (is_string($next) && $next !== '') {
+            return false;
+        }
+
+        return $rowCount < $pageSize;
     }
 }

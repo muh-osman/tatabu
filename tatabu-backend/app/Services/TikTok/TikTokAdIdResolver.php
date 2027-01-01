@@ -47,13 +47,13 @@ class TikTokAdIdResolver
         }
 
         if ($campaignId && ! $catalog['campaigns']->has($campaignId)) {
-            return $this->conflict($catalog['advertiser_id'], 'campaign_not_in_catalog');
+            return $this->missingCatalogId($catalog, $campaignId, $adgroupId, $adId, 'campaign_not_in_catalog');
         }
 
         if ($adgroupId) {
             $group = $catalog['adgroups']->get($adgroupId);
             if (! $group) {
-                return $this->conflict($catalog['advertiser_id'], 'adgroup_not_in_catalog');
+                return $this->missingCatalogId($catalog, $campaignId, $adgroupId, $adId, 'adgroup_not_in_catalog');
             }
             if ($campaignId && $group->campaign_id && $group->campaign_id !== $campaignId) {
                 return $this->conflict($catalog['advertiser_id'], 'adgroup_campaign_mismatch');
@@ -64,7 +64,7 @@ class TikTokAdIdResolver
         if ($adId) {
             $ad = $catalog['ads']->get($adId);
             if (! $ad) {
-                return $this->conflict($catalog['advertiser_id'], 'ad_not_in_catalog');
+                return $this->missingCatalogId($catalog, $campaignId, $adgroupId, $adId, 'ad_not_in_catalog');
             }
             if ($adgroupId && $ad->parent_id && $ad->parent_id !== $adgroupId) {
                 return $this->conflict($catalog['advertiser_id'], 'ad_adgroup_mismatch');
@@ -195,6 +195,7 @@ class TikTokAdIdResolver
                 'adgroups' => collect(),
                 'ads' => collect(),
                 'creatives' => collect(),
+                'complete' => false,
             ];
         }
 
@@ -216,7 +217,31 @@ class TikTokAdIdResolver
             'adgroups' => $items->where('level', 'adgroup')->keyBy('external_id'),
             'ads' => $ads,
             'creatives' => $items->where('level', 'creative')->keyBy('external_id'),
+            'complete' => $connection->catalog_sync_status === 'complete',
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $catalog
+     * @return array{campaign_id: ?string, adgroup_id: ?string, ad_id: ?string, mapping_status: string, mapping_evidence: string, advertiser_id: ?string}
+     */
+    private function missingCatalogId(array $catalog, ?string $campaignId, ?string $adgroupId, ?string $adId, string $reason): array
+    {
+        if (! ($catalog['complete'] ?? false)) {
+            $confirmedCampaign = $campaignId && $catalog['campaigns']->has($campaignId) ? $campaignId : null;
+            $confirmedGroup = $adgroupId && $catalog['adgroups']->has($adgroupId) ? $adgroupId : null;
+
+            return [
+                'campaign_id' => $confirmedCampaign,
+                'adgroup_id' => $confirmedGroup,
+                'ad_id' => null,
+                'mapping_status' => $confirmedCampaign || $confirmedGroup ? 'partial' : 'pending',
+                'mapping_evidence' => $reason,
+                'advertiser_id' => $catalog['advertiser_id'],
+            ];
+        }
+
+        return $this->conflict($catalog['advertiser_id'], $reason);
     }
 
     /**

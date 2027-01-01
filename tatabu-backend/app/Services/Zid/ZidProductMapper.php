@@ -50,7 +50,7 @@ class ZidProductMapper
                     unset($attributes[$key]);
                 }
             }
-            if (! $this->hasPrice($payload)) {
+            if (! $this->shouldUpdatePrice($payload, $existing)) {
                 unset($attributes['price']);
             }
             if (! $this->hasConfirmedInventory($payload)) {
@@ -103,19 +103,18 @@ class ZidProductMapper
      */
     protected function status(array $payload): string
     {
-        if (($payload['is_draft'] ?? false) === true) {
+        $draft = array_key_exists('is_draft', $payload) ? $this->flag($payload['is_draft']) : null;
+        $published = array_key_exists('is_published', $payload) ? $this->flag($payload['is_published']) : null;
+
+        if ($draft === true) {
             return 'unpublished';
         }
 
-        if (array_key_exists('is_published', $payload) && $payload['is_published'] === false) {
+        if ($published === false) {
             return 'unpublished';
         }
 
-        if (array_key_exists('is_published', $payload) && $payload['is_published'] === true) {
-            return 'published';
-        }
-
-        if (array_key_exists('is_draft', $payload) && $payload['is_draft'] === false) {
+        if ($published === true) {
             return 'published';
         }
 
@@ -182,7 +181,7 @@ class ZidProductMapper
      */
     protected function inventory(array $payload): array
     {
-        if (($payload['is_infinite'] ?? false) === true) {
+        if ($this->flag($payload['is_infinite'] ?? null) === true) {
             return ['quantity' => null, 'infinite' => true];
         }
 
@@ -194,8 +193,12 @@ class ZidProductMapper
             $sum = 0;
             $found = false;
             foreach ($payload['stocks'] as $stock) {
-                if (is_array($stock) && is_numeric($stock['available_quantity'] ?? null)) {
-                    $sum += (int) $stock['available_quantity'];
+                if (! is_array($stock)) {
+                    continue;
+                }
+                $available = $stock['available_quantity'] ?? $stock['quantity'] ?? $stock['available'] ?? null;
+                if (is_numeric($available)) {
+                    $sum += (int) $available;
                     $found = true;
                 }
             }
@@ -266,9 +269,9 @@ class ZidProductMapper
             return null;
         }
 
-        $sale = $payload['sale_price'] ?? $payload['discounted_price'] ?? null;
+        $sale = $payload['sale_price'] ?? $payload['discounted_price'] ?? $payload['formatted_sale_price'] ?? null;
         $amount = $this->money($sale);
-        if ($amount > 0) {
+        if ($amount > 0 && $this->saleIsActive($payload)) {
             return $amount;
         }
 
@@ -278,9 +281,78 @@ class ZidProductMapper
     /**
      * @param  array<string, mixed>  $payload
      */
+    protected function shouldUpdatePrice(array $payload, Product $existing): bool
+    {
+        if ($this->hasSaleField($payload)) {
+            return $this->hasPrice($payload);
+        }
+
+        if (! $this->hasRegularPrice($payload)) {
+            return false;
+        }
+
+        if ($existing->price === null) {
+            return true;
+        }
+
+        $regular = $this->money($payload['price'] ?? $payload['regular_price'] ?? 0);
+
+        return abs((float) $existing->price - $regular) < 0.001 || (float) $existing->price >= $regular;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function hasSaleField(array $payload): bool
+    {
+        return array_key_exists('sale_price', $payload)
+            || array_key_exists('discounted_price', $payload)
+            || array_key_exists('formatted_sale_price', $payload);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function hasRegularPrice(array $payload): bool
+    {
+        foreach (['price', 'regular_price'] as $key) {
+            if (! array_key_exists($key, $payload) || $payload[$key] === null || $payload[$key] === '') {
+                continue;
+            }
+            if (is_numeric($payload[$key]) || (is_array($payload[$key]) && is_numeric($payload[$key]['amount'] ?? $payload[$key]['value'] ?? null))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function saleIsActive(array $payload): bool
+    {
+        foreach (['sale_price_end', 'sale_end', 'discount_ends_at', 'discount_end'] as $key) {
+            $end = $payload[$key] ?? null;
+            if (! is_string($end) || trim($end) === '') {
+                continue;
+            }
+            try {
+                return \Carbon\Carbon::parse($end)->endOfDay()->gte(now());
+            } catch (\Throwable) {
+                return true;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
     protected function hasPrice(array $payload): bool
     {
-        foreach (['sale_price', 'discounted_price', 'price', 'regular_price'] as $key) {
+        foreach (['sale_price', 'discounted_price', 'formatted_sale_price', 'price', 'regular_price'] as $key) {
             if (! array_key_exists($key, $payload) || $payload[$key] === null || $payload[$key] === '') {
                 continue;
             }
@@ -307,7 +379,7 @@ class ZidProductMapper
      */
     protected function hasConfirmedInventory(array $payload): bool
     {
-        if (($payload['is_infinite'] ?? false) === true) {
+        if ($this->flag($payload['is_infinite'] ?? null) === true) {
             return true;
         }
 
@@ -320,7 +392,11 @@ class ZidProductMapper
         }
 
         foreach ($payload['stocks'] as $stock) {
-            if (is_array($stock) && is_numeric($stock['available_quantity'] ?? null)) {
+            if (! is_array($stock)) {
+                continue;
+            }
+            $available = $stock['available_quantity'] ?? $stock['quantity'] ?? $stock['available'] ?? null;
+            if (is_numeric($available)) {
                 return true;
             }
         }
@@ -333,7 +409,24 @@ class ZidProductMapper
      */
     protected function hasStatus(array $payload): bool
     {
-        return array_key_exists('is_draft', $payload) || array_key_exists('is_published', $payload);
+        if (array_key_exists('is_published', $payload) && $this->flag($payload['is_published']) !== null) {
+            return true;
+        }
+
+        return array_key_exists('is_draft', $payload) && $this->flag($payload['is_draft']) === true;
+    }
+
+    protected function flag(mixed $value): ?bool
+    {
+        if ($value === true || $value === 1 || $value === '1' || $value === 'true') {
+            return true;
+        }
+
+        if ($value === false || $value === 0 || $value === '0' || $value === 'false') {
+            return false;
+        }
+
+        return null;
     }
 
     protected function money(mixed $value): float

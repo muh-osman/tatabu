@@ -72,7 +72,13 @@ export function InsightCards({
             const ready = availability?.[card]?.ready !== false
             const reason = availability?.[card]?.reason
             const hint = !ready
-              ? (reason === 'orders_pending' ? copy.syncingOrders : copy.collectingTracking)
+              ? (
+                reason === 'orders_failed' ? copy.ordersFailed
+                  : reason === 'orders_pending' ? copy.syncingOrders
+                    : reason === 'catalog_failed' ? copy.catalogFailed
+                      : reason === 'catalog_pending' ? copy.syncingCatalog
+                        : copy.collectingTracking
+              )
               : meta.hint
             const active = selected === card
             const kind = CARD_KINDS[card]

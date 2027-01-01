@@ -50,18 +50,20 @@ export function ProductTable({
         <Table className="min-w-[960px]">
           <TableHeader>
             <TableRow>
-              <TableHead className="min-w-[14rem] whitespace-nowrap">{copy.product}</TableHead>
+              <TableHead className="sticky start-0 z-20 min-w-[14rem] whitespace-nowrap bg-white">{copy.product}</TableHead>
               {columns.map((column) => (
                 <TableHead key={column} className="whitespace-nowrap text-end">
                   {column === 'sold_window' ? (
-                    <label className="inline-flex items-center justify-end gap-2">
-                      <span>{copy.columns.sold_window.replace('30', String(soldDays))}</span>
+                    <div className="inline-flex items-center justify-end gap-2">
+                      <button type="button" className="font-medium" onClick={() => onSort('sold_window')}>
+                        {copy.columns.sold_window.replace('30', String(soldDays))} {sortKey === 'sold_window' ? (direction < 0 ? '↓' : '↑') : ''}
+                      </button>
                       <Select className="h-8 w-20" value={soldDays} onChange={(event) => onSoldDays(Number(event.target.value))}>
                         {SOLD_DAYS.map((days) => (
                           <option key={days} value={days}>{days}</option>
                         ))}
                       </Select>
-                    </label>
+                    </div>
                   ) : isSortKey(column) ? (
                     <button type="button" className="font-medium" onClick={() => onSort(column)}>
                       {columnLabel(copy, column)} {sortKey === column ? (direction < 0 ? '↓' : '↑') : ''}
@@ -82,7 +84,7 @@ export function ProductTable({
               const fullName = row.name || copy.unnamedProduct
               return (
                 <TableRow key={row.id}>
-                  <TableCell>
+                  <TableCell className="sticky start-0 z-10 bg-white">
                     <div className="flex min-w-56 items-center gap-2">
                       {row.image_url ? (
                         <img src={row.image_url} alt="" className="h-12 w-12 rounded-lg object-cover" />
@@ -139,7 +141,7 @@ function isSortKey(column: string): column is SortKey {
   return [
     'unique_visitors', 'add_to_cart', 'buyers', 'conversion_rate', 'sales', 'quantity_sold',
     'add_to_cart_rate', 'last_view_at', 'last_purchase_at', 'price',
-    'inventory_quantity', 'sold_window',
+    'inventory_quantity', 'sold_window', 'engaged_rate', 'bounce_rate',
   ].includes(column)
 }
 

@@ -20,7 +20,17 @@ class TikTokTouchReprocessor
         $updated = 0;
         ExternalTouch::query()
             ->where('store_id', $store->id)
-            ->whereIn('mapping_status', ['pending', 'partial'])
+            ->where(function ($query) {
+                $query->whereIn('mapping_status', ['pending', 'partial'])
+                    ->orWhere(function ($conflict) {
+                        $conflict->where('mapping_status', 'conflict')
+                            ->whereIn('mapping_evidence', [
+                                'campaign_not_in_catalog',
+                                'adgroup_not_in_catalog',
+                                'ad_not_in_catalog',
+                            ]);
+                    });
+            })
             ->orderBy('id')
             ->chunkById(200, function ($touches) use ($store, &$updated) {
                 foreach ($touches as $touch) {
@@ -96,7 +106,12 @@ class TikTokTouchReprocessor
 
     protected function remapTouch(Store $store, ExternalTouch $touch): bool
     {
-        if ($touch->mapping_status === 'conflict') {
+        $catalogGap = in_array($touch->mapping_evidence, [
+            'campaign_not_in_catalog',
+            'adgroup_not_in_catalog',
+            'ad_not_in_catalog',
+        ], true);
+        if ($touch->mapping_status === 'conflict' && ! $catalogGap) {
             return false;
         }
 

@@ -59,6 +59,7 @@ class TikTokCampaignsController extends Controller
         private readonly TikTokCampaignReport $report,
         private readonly SimpleXlsx $xlsx,
         private readonly TikTokStoreBindingService $bindings,
+        private readonly \App\Services\TikTok\TikTokInsightsService $insights,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -109,6 +110,7 @@ class TikTokCampaignsController extends Controller
             ]);
         }
 
+        $this->insights->forgetAttempt($resolved['connection'], $advertiserId, $filters['from'], $filters['to']);
         $resolved['connection']->update(['sync_status' => 'pending']);
         SyncTikTokInsightsJob::dispatch(
             $resolved['connection']->id,

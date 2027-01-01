@@ -159,6 +159,7 @@ class TikTokCampaignFixesTest extends TestCase
         $from = now()->subDays(2)->toDateString();
         $to = now()->toDateString();
         $this->insight($user, 'a1', 'c1', 'g1', 300, 300, $from, $to, null, 10000, 15, 500);
+        $this->insight($user, 'a2', 'c2', 'g2', 0, 0, $from, $to, null, 0, 0, 0);
         $summary = $this->getJson("/api/tiktok/campaigns?from={$from}&to={$to}&status=all")->json('summary');
         $this->assertSame(300, $summary['landing_page_views']);
         $this->assertEquals(3, $summary['landing_page_view_rate']);
@@ -246,6 +247,156 @@ class TikTokCampaignFixesTest extends TestCase
         $this->assertSame('cB', $rowsB[0]['id']);
     }
 
+    public function test_catalog_rows_appear_without_period_insights_and_keep_tracking(): void
+    {
+        [$store, $user] = $this->actingStore();
+        $this->seedCatalog($user, $store);
+        $visitor = Visitor::factory()->create(['store_id' => $store->id]);
+        $session = $this->sessionFor($store, $visitor, 'https://shop.test/p?utm_id=c1&tatabu_group=g1&tatabu_creative=a1', now()->subDay());
+        $this->touch($store, $session, 'c1', 'g1', 'a1', $session->started_at);
+        $from = now()->subDays(2)->toDateString();
+        $to = now()->toDateString();
+
+        Http::fake([
+            'https://business-api.tiktok.com/*' => Http::response(['code' => 0, 'data' => ['list' => [], 'page_info' => ['total_page' => 1]]], 200),
+        ]);
+
+        $payload = $this->getJson("/api/tiktok/campaigns?from={$from}&to={$to}&status=all")->assertOk()->json();
+        $rows = collect($payload['data'])->keyBy('id');
+        $this->assertTrue($rows->has('c1'));
+        $this->assertSame('حملة أ', $rows['c1']['name']);
+        $this->assertSame(1, $rows['c1']['unique_visitors']);
+        $this->assertNull($rows['c1']['spend']);
+    }
+
+    public function test_failed_sync_ends_pending_and_does_not_redispatch_on_refresh(): void
+    {
+        [$store, $user] = $this->actingStore();
+        $connection = $this->seedCatalog($user, $store);
+        $from = now()->subDays(2)->toDateString();
+        $to = now()->toDateString();
+
+        Http::fake([
+            'https://business-api.tiktok.com/*' => Http::response(['code' => 40001, 'message' => 'permission denied'], 200),
+        ]);
+
+        $first = $this->getJson("/api/tiktok/campaigns?from={$from}&to={$to}&status=all")->assertOk()->json();
+        $this->assertContains($connection->fresh()->sync_status, ['partial', 'failed']);
+        $this->assertNotSame('pending', $first['sync']['status'] ?? null);
+        $this->assertTrue(collect($first['data'])->contains(fn (array $row) => $row['id'] === 'c1'));
+
+        $second = $this->getJson("/api/tiktok/campaigns?from={$from}&to={$to}&status=all")->assertOk()->json();
+        $this->assertContains($connection->fresh()->sync_status, ['partial', 'failed']);
+        $this->assertNotSame('pending', $second['sync']['status'] ?? null);
+        $this->assertTrue(collect($second['data'])->contains(fn (array $row) => $row['id'] === 'c1'));
+    }
+
+    public function test_partial_catalog_keeps_new_ad_pending_then_remaps_once(): void
+    {
+        [$store, $user] = $this->actingStore();
+        $connection = TiktokConnection::query()->create([
+            'user_id' => $user->id,
+            'advertiser_id' => 'adv1',
+            'access_token' => 'token',
+            'status' => 'active',
+            'catalog_sync_status' => 'partial',
+        ]);
+        TiktokStoreBinding::query()->create([
+            'store_id' => $store->id,
+            'tiktok_connection_id' => $connection->id,
+            'advertiser_id' => 'adv1',
+            'status' => 'active',
+        ]);
+        foreach ([
+            ['campaign', 'c1', null, 'c1', 'حملة أ'],
+            ['adgroup', 'g1', 'c1', 'c1', 'مجموعة أ'],
+        ] as [$level, $id, $parent, $campaign, $name]) {
+            TiktokCatalogItem::query()->create([
+                'tiktok_connection_id' => $connection->id,
+                'advertiser_id' => 'adv1',
+                'level' => $level,
+                'external_id' => $id,
+                'parent_id' => $parent,
+                'campaign_id' => $campaign,
+                'name' => $name,
+                'operation_status' => 'ENABLE',
+            ]);
+        }
+        $visitor = Visitor::factory()->create(['store_id' => $store->id]);
+        $session = $this->sessionFor($store, $visitor, 'https://shop.test/p?utm_id=c1&tatabu_group=g1&tatabu_creative=a9', now()->subDay());
+        ExternalTouch::query()->create([
+            'store_id' => $store->id,
+            'identity_id' => $session->identity_id,
+            'tracking_session_id' => $session->id,
+            'occurred_at' => $session->started_at,
+            'original_entry_url' => $session->entry_url,
+            'mapping_status' => 'pending',
+            'source_event_id' => 'partial-1',
+        ]);
+
+        $resolved = app(\App\Services\TikTok\TikTokAdIdResolver::class)->resolve($store, $session->entry_url);
+        $this->assertSame('partial', $resolved['mapping_status']);
+        $this->assertSame('c1', $resolved['campaign_id']);
+        $this->assertNull($resolved['ad_id']);
+
+        TiktokCatalogItem::query()->create([
+            'tiktok_connection_id' => $connection->id,
+            'advertiser_id' => 'adv1',
+            'level' => 'ad',
+            'external_id' => 'a9',
+            'parent_id' => 'g1',
+            'campaign_id' => 'c1',
+            'name' => 'إعلان جديد',
+            'operation_status' => 'ENABLE',
+        ]);
+        $connection->update(['catalog_sync_status' => 'complete']);
+        app(TikTokTouchReprocessor::class)->reprocessPending($store);
+        $this->assertDatabaseCount('external_touches', 1);
+        $this->assertSame('complete', ExternalTouch::query()->value('mapping_status'));
+        $this->assertSame('a9', ExternalTouch::query()->value('ad_id'));
+    }
+
+    public function test_same_campaign_second_ad_keeps_campaign_engagement(): void
+    {
+        [$store, $user] = $this->actingStore();
+        $this->seedCatalog($user, $store);
+        TiktokCatalogItem::query()->create([
+            'tiktok_connection_id' => TiktokConnection::query()->value('id'),
+            'advertiser_id' => 'adv1',
+            'level' => 'ad',
+            'external_id' => 'a1b',
+            'parent_id' => 'g1',
+            'campaign_id' => 'c1',
+            'name' => 'إعلان أ2',
+            'operation_status' => 'ENABLE',
+        ]);
+        $visitor = Visitor::factory()->create(['store_id' => $store->id]);
+        $session = $this->sessionFor($store, $visitor, 'https://shop.test/p?utm_id=c1&tatabu_group=g1&tatabu_creative=a1', now()->subHours(2));
+        $this->touch($store, $session, 'c1', 'g1', 'a1', $session->started_at);
+        $this->touch($store, $session, 'c1', 'g1', 'a1b', $session->started_at->copy()->addMinutes(2), 'touch-b');
+        EventLog::query()->create([
+            'tracking_session_id' => $session->id,
+            'type' => 'add_to_cart',
+            'occurred_at' => $session->started_at->copy()->addMinutes(3),
+        ]);
+        $from = now()->subDays(2)->toDateString();
+        $to = now()->toDateString();
+        $this->insight($user, 'a1', 'c1', 'g1', 10, 100, $from, $to);
+        $this->insight($user, 'a1b', 'c1', 'g1', 10, 100, $from, $to);
+
+        $campaign = collect($this->getJson("/api/tiktok/campaigns?from={$from}&to={$to}&status=all")->json('data'))->firstWhere('id', 'c1');
+        $this->assertSame(1, $campaign['unique_visitors']);
+        $this->assertSame(1, $campaign['add_to_cart']);
+        $this->assertEquals(100, $campaign['engaged_rate']);
+        $this->assertEquals(0, $campaign['bounce_rate']);
+
+        $ads = collect($this->getJson("/api/tiktok/campaigns?from={$from}&to={$to}&status=all&level=ad")->json('data'))->keyBy('id');
+        $this->assertEquals(0, $ads['a1']['engaged_rate']);
+        $this->assertEquals(100, $ads['a1b']['engaged_rate']);
+        $this->assertSame(0, $ads['a1']['add_to_cart']);
+        $this->assertSame(1, $ads['a1b']['add_to_cart']);
+    }
+
     public function test_pending_touch_is_remapped_after_catalog_without_duplication(): void
     {
         [$store, $user] = $this->actingStore();
@@ -280,6 +431,53 @@ class TikTokCampaignFixesTest extends TestCase
         app(TikTokTouchReprocessor::class)->reprocessPending($store);
         $this->assertDatabaseCount('external_touches', 1);
         $this->assertSame('complete', ExternalTouch::query()->value('mapping_status'));
+    }
+
+    public function test_smart_plus_ads_import_with_their_own_fields(): void
+    {
+        [$store, $user] = $this->actingStore();
+        $connection = $this->seedCatalog($user, $store);
+        Http::fake(function ($request) {
+            $url = $request->url();
+            if (str_contains($url, 'campaign/get')) {
+                return Http::response(['code' => 0, 'data' => ['list' => [
+                    ['campaign_id' => 'c1', 'campaign_name' => 'حملة أ', 'objective_type' => 'TRAFFIC', 'operation_status' => 'ENABLE'],
+                ], 'page_info' => ['total_page' => 1]]], 200);
+            }
+            if (str_contains($url, 'adgroup/get')) {
+                return Http::response(['code' => 0, 'data' => ['list' => [
+                    ['adgroup_id' => 'g1', 'adgroup_name' => 'مجموعة أ', 'campaign_id' => 'c1', 'operation_status' => 'ENABLE'],
+                ], 'page_info' => ['total_page' => 1]]], 200);
+            }
+            if (str_contains($url, 'smart_plus/ad/get')) {
+                $fields = json_decode((string) ($request['fields'] ?? '[]'), true);
+                if (in_array('ad_id', $fields ?? [], true) || in_array('ad_id_v2', $fields ?? [], true)) {
+                    return Http::response(['code' => 40002, 'message' => 'Invalid Param'], 200);
+                }
+
+                return Http::response(['code' => 0, 'data' => ['list' => [
+                    ['smart_plus_ad_id' => 'sp1', 'ad_name' => 'سمارت', 'campaign_id' => 'c1', 'adgroup_id' => 'g1', 'landing_page_url_list' => [['landing_page_url' => 'https://shop.test/smart']], 'operation_status' => 'ENABLE'],
+                ], 'page_info' => ['total_page' => 1]]], 200);
+            }
+            if (str_contains($url, 'ad/get')) {
+                return Http::response(['code' => 0, 'data' => ['list' => [], 'page_info' => ['total_page' => 1]]], 200);
+            }
+            if (str_contains($url, 'report/integrated/get')) {
+                return Http::response(['code' => 0, 'data' => ['list' => [], 'page_info' => ['total_page' => 1]]], 200);
+            }
+            if (str_contains($url, 'advertiser/info')) {
+                return Http::response(['code' => 0, 'data' => ['list' => [['advertiser_id' => 'adv1', 'currency' => 'SAR', 'timezone' => 'Asia/Riyadh']]]], 200);
+            }
+
+            return Http::response(['code' => 0, 'data' => ['list' => [], 'page_info' => ['total_page' => 1]]], 200);
+        });
+
+        $from = now()->subDays(2)->toDateString();
+        $to = now()->toDateString();
+        app(\App\Services\TikTok\TikTokInsightsService::class)->syncNow($connection, 'adv1', $from, $to);
+        $this->assertTrue(TiktokCatalogItem::query()->where('level', 'ad')->where('external_id', 'sp1')->exists());
+        $this->assertSame('g1', TiktokCatalogItem::query()->where('level', 'ad')->where('external_id', 'sp1')->value('parent_id'));
+        $this->assertSame('complete', $connection->fresh()->catalog_sync_status);
     }
 
     public function test_failed_adgroup_fetch_keeps_confirmed_groups(): void

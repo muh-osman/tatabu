@@ -322,6 +322,10 @@ export function TikTokCampaignsPage() {
   const statusQuery = useQuery({
     queryKey: ['tiktok-status', storeId],
     queryFn: () => api.tiktokStatus(),
+    refetchInterval: (query) => {
+      const status = query.state.data?.sync_status
+      return status === 'pending' || status === 'running' ? 4000 : false
+    },
   })
 
   const listQuery = useQuery({
@@ -343,6 +347,10 @@ export function TikTokCampaignsPage() {
         ids: comparing ? selected.join(',') : '',
       }),
     enabled: Boolean(statusQuery.data?.connected && statusQuery.data?.store_bound !== false),
+    refetchInterval: (query) => {
+      const status = query.state.data?.sync?.status
+      return status === 'pending' || status === 'running' ? 4000 : false
+    },
   })
 
   const rows = listQuery.data?.data ?? []
@@ -367,7 +375,8 @@ export function TikTokCampaignsPage() {
   })
   const suggestions = suggestionsQuery.data?.data ?? []
   const currency = listQuery.data?.currency
-  const syncing = statusQuery.data?.sync_status === 'pending' || listQuery.data?.sync?.status === 'pending'
+  const syncing = ['pending', 'running'].includes(statusQuery.data?.sync_status ?? '')
+    || ['pending', 'running'].includes(listQuery.data?.sync?.status ?? '')
 
   const resyncMutation = useMutation({
     mutationFn: () => api.tiktokCampaignResync({ from: range.from, to: range.to, preset }),

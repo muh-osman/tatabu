@@ -86,7 +86,19 @@ class ZidOrderSync
                 }
 
                 $response = $this->client->get($store, 'managers/store/orders', $query);
-                $orders = is_array($response['orders'] ?? null) ? $response['orders'] : [];
+                if (! array_key_exists('orders', $response) && ! array_key_exists('results', $response)) {
+                    $this->markFailed($store, 'orders response missing list');
+
+                    return ['imported' => $imported, 'seen' => $seen, 'updated' => $updated];
+                }
+                $orders = is_array($response['orders'] ?? null)
+                    ? $response['orders']
+                    : (is_array($response['results'] ?? null) ? $response['results'] : null);
+                if ($orders === null) {
+                    $this->markFailed($store, 'orders response missing list');
+
+                    return ['imported' => $imported, 'seen' => $seen, 'updated' => $updated];
+                }
                 if ($orders === []) {
                     $complete = true;
                     break;
@@ -182,15 +194,16 @@ class ZidOrderSync
     public function ensureCoverage(Store $store): void
     {
         $days = $this->neededDays($store);
-        $from = now()->subDays($days)->startOfDay();
-        $to = now()->endOfDay();
+        $tz = (string) config('tatabu.analytics_timezone', 'Asia/Riyadh');
+        $from = now($tz)->subDays($days)->startOfDay()->utc();
+        $to = now($tz)->endOfDay()->utc();
         if ($store->orders_sync_status === 'complete'
             && $store->orders_coverage_from
             && $store->orders_coverage_to
             && $store->orders_coverage_from->lte($from)
-            && $store->orders_coverage_to->gte(now()->subDay()->startOfDay())
+            && $store->orders_coverage_to->gte(now($tz)->subDay()->startOfDay()->utc())
         ) {
-            $this->syncRange($store, now()->subDays(2)->startOfDay(), $to, 50, true);
+            $this->syncRange($store, now($tz)->subDays(2)->startOfDay()->utc(), $to, 50, true);
 
             return;
         }

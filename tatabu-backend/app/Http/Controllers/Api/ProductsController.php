@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Product;
 use App\Models\Store;
 use App\Services\Salla\SallaPerformanceBootstrap;
+use App\Services\Tracking\VisitReportPeriod;
 use App\Services\Zid\ProductInsightRules;
 use App\Services\Zid\ZidProductPerformance;
 use Carbon\Carbon;
@@ -39,8 +40,8 @@ class ProductsController extends Controller
             'categories' => $this->performance->categories($store, $from, $to, $soldDays, $rows),
             'rules' => $rules,
             'card_availability' => app(\App\Services\Zid\ProductDataCoverage::class)->cardAvailability($store, $rules),
-            'from' => $from->toDateString(),
-            'to' => $to->toDateString(),
+            'from' => $from->copy()->timezone((string) config('tatabu.analytics_timezone', 'Asia/Riyadh'))->toDateString(),
+            'to' => $to->copy()->timezone((string) config('tatabu.analytics_timezone', 'Asia/Riyadh'))->toDateString(),
             'sold_days' => $soldDays,
         ]);
     }
@@ -87,16 +88,19 @@ class ProductsController extends Controller
             'sold_days' => ['nullable', 'integer'],
         ]);
 
-        $from = isset($validated['from'])
-            ? Carbon::parse($validated['from'])->startOfDay()
-            : now()->subDays(29)->startOfDay();
-        $to = isset($validated['to'])
-            ? Carbon::parse($validated['to'])->endOfDay()
-            : now()->endOfDay();
+        $tz = (string) config('tatabu.analytics_timezone', 'Asia/Riyadh');
+        $fromDate = isset($validated['from'])
+            ? Carbon::parse($validated['from'], $tz)->toDateString()
+            : now($tz)->subDays(29)->toDateString();
+        $toDate = isset($validated['to'])
+            ? Carbon::parse($validated['to'], $tz)->toDateString()
+            : now($tz)->toDateString();
 
-        if ($from->greaterThan($to)) {
+        if ($fromDate > $toDate) {
             abort(422, 'تاريخ البداية يجب أن يسبق تاريخ النهاية.');
         }
+
+        [$from, $to] = VisitReportPeriod::bounds($fromDate, $toDate);
 
         $soldDays = (int) ($validated['sold_days'] ?? 30);
         if (! in_array($soldDays, [1, 7, 30, 60, 90, 360], true)) {

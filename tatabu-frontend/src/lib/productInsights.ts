@@ -36,7 +36,7 @@ export const COLUMN_KEYS = [...DEFAULT_COLUMNS]
 export const SORT_KEYS = [
   'unique_visitors', 'add_to_cart', 'buyers', 'conversion_rate', 'sales', 'quantity_sold',
   'add_to_cart_rate', 'last_view_at', 'last_purchase_at', 'price',
-  'inventory_quantity', 'sold_window',
+  'inventory_quantity', 'sold_window', 'engaged_rate', 'bounce_rate',
 ] as const
 
 export type SortKey = (typeof SORT_KEYS)[number]

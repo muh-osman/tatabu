@@ -89,8 +89,15 @@ class SallaOrderSync
                 return $saved;
             }
 
-            $rows = $response->json('data');
-            if (! is_array($rows) || $rows === []) {
+            $payload = $response->json();
+            if (! is_array($payload) || ! array_key_exists('data', $payload) || ! is_array($payload['data'])) {
+                $this->markFailed($store, 'orders response missing list');
+
+                return $saved;
+            }
+
+            $rows = $payload['data'];
+            if ($rows === []) {
                 $complete = true;
                 break;
             }
@@ -168,15 +175,16 @@ class SallaOrderSync
     public function ensureCoverage(Store $store): void
     {
         $days = $this->neededDays($store);
-        $from = now()->subDays($days)->startOfDay();
-        $to = now()->endOfDay();
+        $tz = (string) config('tatabu.analytics_timezone', 'Asia/Riyadh');
+        $from = now($tz)->subDays($days)->startOfDay()->utc();
+        $to = now($tz)->endOfDay()->utc();
         if ($store->orders_sync_status === 'complete'
             && $store->orders_coverage_from
             && $store->orders_coverage_to
             && $store->orders_coverage_from->lte($from)
-            && $store->orders_coverage_to->gte(now()->subDay()->startOfDay())
+            && $store->orders_coverage_to->gte(now($tz)->subDay()->startOfDay()->utc())
         ) {
-            $this->syncRange($store, now()->subDays(2)->startOfDay(), $to, null, true);
+            $this->syncRange($store, now($tz)->subDays(2)->startOfDay()->utc(), $to, null, true);
 
             return;
         }
